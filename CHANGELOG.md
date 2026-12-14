@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.1 - 2026-12-14
+- Header layout: pinned Notifications, Theme, and Sign out icons to the far right edge of the top bar.
+- Centered previews & dialogs: fixed global `margin: 0` reset overriding `<dialog>` centering so all image, video, PDF, text previews, and modals open centered on screen.
+- Hide / show sidebar toggle: works smoothly on both desktop (collapsible rail, saved in `localStorage`) and mobile (slide-over drawer with dimmed backdrop and `X` close button).
+- Upgraded shared folder & file links (`/s/<token>`): added Grid / List view toggle, lazy image thumbnails (without consuming download limits), click-to-preview modal, and a single 3-dot (`⋮`) action menu (Open/View and Download / Download as ZIP).
+- Mobile responsive polish: 2-column grids on phones, horizontally scrollable filter chips and tabs, compact spacing, and full-width mobile dialogs.
+
 ## 1.1.0 - 2026-12-14
 - Auto-runner fix: Windows scheduled tasks now trigger on both boot and logon with explicit working directory, SYSTEM fallback, and silent Startup VBS launcher (survives Fast Startup/reboot); macOS LaunchDaemons now set `0644`, `root:wheel`, `WorkingDirectory`, and run `launchctl bootstrap`; `launcher.py` creates log dir and sets `cwd` before starting Waitress.
 - Local AI support backends: Admin Settings now connects to **Ollama** (`:11434`), **LM Studio** (`:1234`), **llama.cpp** (`:8081`), or any OpenAI-compatible URL with auto-detection, local `.gguf` model discovery, **Answer any question** mode, and live **Test AI connection**.
