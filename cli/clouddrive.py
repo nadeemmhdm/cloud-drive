@@ -199,7 +199,11 @@ def svc(p, action):
             try:
                 os.kill(pid, signal.SIGTERM)
                 for _ in range(50):
-                    os.waitpid(pid, os.WNOHANG) if not WINDOWS and _child(pid) else os.kill(pid, 0)
+                    if not WINDOWS and _child(pid):
+                        time.sleep(0.1)
+                        continue
+                    if not alive(pid):
+                        break
                     time.sleep(0.1)
             except (OSError, ChildProcessError):
                 pass
