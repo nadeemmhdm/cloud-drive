@@ -249,8 +249,10 @@ function shell() {
   let timer;
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { S.q = search.value.trim(); if (S.q && !FILE_VIEWS.includes(S.view)) location.hash = "#drive"; else route(true); }, 250); });
   const top = h("header", { class: "top" }, h("button", { class: "icon only-small", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, icon("menu")), search,
-    ibtn("Notifications", "bell", () => modal("Notifications", h("ul", { class: "plain" }, notes.length ? notes.map((n) => h("li", {}, h("span", { class: "muted" }, n.at.toLocaleTimeString() + "  "), n.text)) : h("li", { class: "muted" }, "Nothing yet.")))),
-    ibtn("Switch theme", "moon", toggleTheme), ibtn("Sign out", "out", () => run(async () => { await api("/api/auth/logout", { method: "POST", json: {} }); location.hash = ""; await boot(); })));
+    h("div", { class: "top-actions" },
+      ibtn("Notifications", "bell", () => modal("Notifications", h("ul", { class: "plain" }, notes.length ? notes.map((n) => h("li", {}, h("span", { class: "muted" }, n.at.toLocaleTimeString() + "  "), n.text)) : h("li", { class: "muted" }, "Nothing yet.")))),
+      ibtn("Switch theme", "moon", toggleTheme),
+      ibtn("Sign out", "out", () => run(async () => { await api("/api/auth/logout", { method: "POST", json: {} }); location.hash = ""; await boot(); }))));
   $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel" }))));
 }
 const FILE_VIEWS = ["drive", "shared", "by-me", "recent", "starred", "trash"];
