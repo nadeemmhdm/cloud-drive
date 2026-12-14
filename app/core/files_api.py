@@ -1,0 +1,403 @@
+import mimetypes, os, re, uuid
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Q
+from django.http import FileResponse, HttpResponse, StreamingHttpResponse
+from django.utils import timezone
+from .models import Node, Share, Upload
+from .util import (ApiError, api, audit, blob_path, body, clean_name, human_size, max_file_bytes, remove_blobs,
+                   require_space, sha256_file, usage)
+
+ALL_PERMS = ["view", "download", "upload", "mkdir", "edit", "delete"]
+CHUNK = 8 * 1024 * 1024
+TEXT_LIMIT = 1024 * 1024
+INLINE = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "image/avif", "video/mp4", "video/webm",
+          "video/ogg", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/x-wav", "audio/webm", "audio/flac",
+          "audio/aac", "application/pdf", "text/plain"}
+TEXT_EXT = {".txt", ".md", ".csv", ".json", ".log", ".xml", ".yml", ".yaml", ".ini", ".conf", ".py", ".js", ".css",
+            ".html", ".sh", ".sql", ".toml"}
+
+
+def ancestors(node):
+    seen = []
+    while node is not None and node not in seen:
+        seen.append(node)
+        node = node.parent
+    return seen
+
+
+def perms_for(user, node):
+    """Owner gets everything. Otherwise the nearest share on the node or an ancestor wins."""
+    if node.owner_id == user.pk:
+        return set(ALL_PERMS) | {"owner"}
+    chain = ancestors(node)
+    if any(n.trashed_at for n in chain) or not node.owner.is_active:
+        return set()
+    shares = {s.node_id: s.perms for s in Share.objects.filter(user=user, node__in=chain)}
+    for n in chain:
+        if n.pk in shares:
+            return set(shares[n.pk])
+    return set()
+
+
+def get_node(user, node_id, need="view", trashed=False):
+    try:
+        node = Node.objects.select_related("owner").get(pk=uuid.UUID(str(node_id)))
+    except (Node.DoesNotExist, ValueError):
+        raise ApiError("Item not found.", 404)
+    perms = perms_for(user, node)
+    if not perms or (node.trashed_at and not trashed):
+        raise ApiError("Item not found.", 404)
+    if need not in perms:
+        raise ApiError("You do not have permission to do that.", 403)
+    return node
+
+
+def siblings(owner, parent):
+    return Node.objects.filter(owner=owner, parent=parent, trashed_at=None)
+
+
+def unique_name(owner, parent, name):
+    taken = {n.lower() for n in siblings(owner, parent).values_list("name", flat=True)}
+    if name.lower() not in taken:
+        return name
+    stem, ext = os.path.splitext(name)
+    i = 2
+    while f"{stem} ({i}){ext}".lower() in taken:
+        i += 1
+    return f"{stem} ({i}){ext}"
+
+
+def serialize(n, user, perms=None):
+    perms = perms if perms is not None else perms_for(user, n)
+    return {"id": str(n.pk), "name": n.name, "dir": n.is_dir, "size": n.size, "mime": n.mime, "starred": n.starred,
+            "modified": n.modified.isoformat(), "owner": n.owner.username, "perms": sorted(perms),
+            "editable": not n.is_dir and os.path.splitext(n.name)[1].lower() in TEXT_EXT and n.size <= TEXT_LIMIT,
+            "parent": str(n.parent_id) if n.parent_id else None}
+
+
+def target_folder(user, parent_id, need):
+    """Returns (owner, folder-or-None) for creating something inside a folder."""
+    if not parent_id:
+        return user, None
+    folder = get_node(user, parent_id, need)
+    if not folder.is_dir:
+        raise ApiError("Destination is not a folder.")
+    return folder.owner, folder
+
+
+@api("GET")
+def listing(request):
+    u, q = request.user, request.GET
+    view = q.get("view", "drive")
+    crumbs, folder = [], None
+    mine = Node.objects.filter(owner=u, trashed_at=None).select_related("owner", "parent")
+    if q.get("q"):
+        items = mine.filter(name__icontains=q["q"][:100])[:200]
+    elif view == "drive":
+        if q.get("parent"):
+            folder = get_node(u, q["parent"])
+            if not folder.is_dir:
+                raise ApiError("Not a folder.")
+            for n in reversed(ancestors(folder)):
+                if "view" in perms_for(u, n):
+                    crumbs.append({"id": str(n.pk), "name": n.name})
+            items = Node.objects.filter(parent=folder, trashed_at=None).select_related("owner")
+            items = [n for n in items if "view" in perms_for(u, n)]
+        else:
+            items = mine.filter(parent=None)
+    elif view == "recent":
+        items = mine.filter(is_dir=False).order_by("-modified")[:50]
+    elif view == "starred":
+        items = mine.filter(starred=True)
+    elif view == "trash":
+        items = Node.objects.filter(owner=u, trash_root=True).select_related("owner")
+    elif view == "shared":
+        items = [s.node for s in Share.objects.filter(user=u).select_related("node__owner")
+                 if "view" in perms_for(u, s.node) and not s.node.trashed_at]
+    elif view == "by-me":
+        items = mine.filter(Q(shares__isnull=False) | Q(links__revoked=False)).distinct()
+    else:
+        raise ApiError("Unknown view.")
+    out = [serialize(n, u) for n in items]
+    return {"items": out, "crumbs": crumbs, "folder": serialize(folder, u) if folder else None,
+            "used": usage(u), "quota": u.quota_bytes}
+
+
+@api("POST")
+def mkdir(request):
+    data = body(request)
+    name = clean_name(data.get("name"))
+    with transaction.atomic():
+        owner, parent = target_folder(request.user, data.get("parent"), "mkdir")
+        if len(ancestors(parent)) >= 32:
+            raise ApiError("Folders are nested too deeply.")
+        if siblings(owner, parent).filter(name__iexact=name).exists():
+            raise ApiError("An item with that name already exists.")
+        node = Node.objects.create(owner=owner, parent=parent, name=name, is_dir=True)
+    return serialize(node, request.user)
+
+
+@api("POST")
+def upload_start(request):
+    data = body(request)
+    name = clean_name(data.get("name"))
+    size = int(data.get("size", -1))
+    if size < 0:
+        raise ApiError("Invalid file size.")
+    limit = max_file_bytes()
+    if limit and size > limit:
+        raise ApiError(f"{name} is {human_size(size)}. The largest single file allowed here is {human_size(limit)}.", 413)
+    stamp = str(data.get("stamp", ""))[:30]
+    with transaction.atomic():
+        owner, parent = target_folder(request.user, data.get("parent"), "upload")
+        old = Upload.objects.filter(uploader=request.user, owner=owner, parent=parent, name=name, size=size, stamp=stamp).first()
+        if old and (settings.DATA_DIR / "tmp" / old.pk.hex).exists():  # resume
+            return {"id": str(old.pk), "received": old.received, "chunk": CHUNK}
+        require_space(owner, size)
+        up = Upload.objects.create(owner=owner, uploader=request.user, parent=parent, name=name, size=size, stamp=stamp)
+        (settings.DATA_DIR / "tmp" / up.pk.hex).touch()
+    return {"id": str(up.pk), "received": 0, "chunk": CHUNK}
+
+
+@api("PUT", "DELETE")
+def upload_chunk(request, upload_id):
+    up = Upload.objects.filter(pk=upload_id, uploader=request.user).first()
+    if not up:
+        raise ApiError("Upload not found.", 404)
+    path = settings.DATA_DIR / "tmp" / up.pk.hex
+    if request.method == "DELETE":
+        path.unlink(missing_ok=True)
+        up.delete()
+        return {"ok": True}
+    if int(request.headers.get("X-Offset", -1)) != up.received:
+        return HttpResponse('{"received": %d}' % up.received, status=409, content_type="application/json")
+    length = int(request.headers.get("Content-Length") or 0)
+    if length > CHUNK or up.received + length > up.size:
+        raise ApiError("Chunk is too large.", 413)
+    written = 0
+    with open(path, "r+b") as f:
+        f.seek(up.received)
+        f.truncate()
+        while written < length:
+            buf = request.read(min(1 << 20, length - written))
+            if not buf:
+                break
+            f.write(buf)
+            written += len(buf)
+    up.received += written
+    up.save(update_fields=["received"])
+    if up.received < up.size:
+        return {"received": up.received}
+    return {"received": up.received, "item": finish_upload(request, up, path)}
+
+
+@api("POST")
+def upload_finish(request, upload_id):
+    """Only needed for empty files, which have no chunk to send."""
+    up = Upload.objects.filter(pk=upload_id, uploader=request.user).first()
+    if not up or up.received != up.size:
+        raise ApiError("Upload is incomplete.")
+    return finish_upload(request, up, settings.DATA_DIR / "tmp" / up.pk.hex)
+
+
+def finish_upload(request, up, path):
+    if path.stat().st_size != up.size:
+        raise ApiError("Upload failed the integrity check. Please retry.")
+    digest = sha256_file(path)
+    blob = uuid.uuid4().hex
+    with transaction.atomic():
+        # Permission may have been revoked while the upload was running.
+        target_folder(request.user, up.parent_id, "upload")
+        dest = blob_path(blob)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, dest)
+        os.utime(dest)  # new mtime: housekeeping only removes unreferenced files older than a day
+        node = Node.objects.create(owner=up.owner, parent=up.parent, name=unique_name(up.owner, up.parent, up.name),
+                                   blob=blob, size=up.size, sha256=digest,
+                                   mime=mimetypes.guess_type(up.name)[0] or "application/octet-stream")
+        up.delete()
+    audit(request, "file.upload", node.name)
+    return serialize(node, request.user)
+
+
+def previewable(node):
+    """True when the browser may show this file inline instead of downloading it."""
+    ext = os.path.splitext(node.name)[1].lower()
+    return ("text/plain" if ext in TEXT_EXT else node.mime) in INLINE
+
+
+def serve_file(request, node, inline):
+    path = blob_path(node.blob)
+    if not path.exists():
+        raise ApiError("File content is missing.", 404)
+    ext = os.path.splitext(node.name)[1].lower()
+    mime = "text/plain" if ext in TEXT_EXT else node.mime
+    inline = inline and mime in INLINE
+    ctype = (mime + "; charset=utf-8" if mime == "text/plain" else mime) if inline else "application/octet-stream"
+    size = path.stat().st_size
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("Range", ""))
+    if m and (m[1] or m[2]) and size:
+        start = int(m[1]) if m[1] else max(0, size - int(m[2]))
+        end = min(int(m[2]), size - 1) if m[1] and m[2] else size - 1
+        if start > end or start >= size:
+            r = HttpResponse(status=416)
+            r["Content-Range"] = f"bytes */{size}"
+            return r
+
+        def read():
+            with open(path, "rb") as f:
+                f.seek(start)
+                left = end - start + 1
+                while left:
+                    buf = f.read(min(1 << 20, left))
+                    if not buf:
+                        return
+                    left -= len(buf)
+                    yield buf
+        r = StreamingHttpResponse(read(), status=206, content_type=ctype)
+        r["Content-Range"] = f"bytes {start}-{end}/{size}"
+        r["Content-Length"] = end - start + 1
+    else:
+        r = FileResponse(open(path, "rb"), content_type=ctype)
+        r["Content-Length"] = size
+    from django.utils.http import content_disposition_header
+    r["Content-Disposition"] = content_disposition_header(not inline, node.name) or ("inline" if inline else "attachment")
+    r["Accept-Ranges"] = "bytes"
+    r["Cache-Control"] = "private, no-cache"
+    if mime != "application/pdf":
+        r["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'"
+    return r
+
+
+@api("GET")
+def content(request, node_id):
+    inline = request.GET.get("inline") == "1"
+    node = get_node(request.user, node_id, "view" if inline else "download")
+    if node.is_dir:
+        raise ApiError("Folders cannot be downloaded directly.")
+    if inline and "download" not in perms_for(request.user, node):
+        ext = os.path.splitext(node.name)[1].lower()
+        if ("text/plain" if ext in TEXT_EXT else node.mime) not in INLINE:
+            raise ApiError("This file cannot be previewed.", 403)
+    return serve_file(request, node, inline)
+
+
+@api("PUT")
+def edit_text(request, node_id):
+    node = get_node(request.user, node_id, "edit")
+    if not serialize(node, request.user)["editable"]:
+        raise ApiError("This file type cannot be edited.")
+    text = body(request).get("text")
+    if not isinstance(text, str):
+        raise ApiError("Invalid request.")
+    data = text.encode()
+    if len(data) > TEXT_LIMIT:
+        raise ApiError("Text is larger than 1 MB.", 413)
+    blob = uuid.uuid4().hex
+    old = node.blob
+    with transaction.atomic():
+        require_space(node.owner, max(0, len(data) - node.size))
+        dest = blob_path(blob)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        node.blob, node.size, node.sha256 = blob, len(data), sha256_file(dest)
+        node.save()
+    remove_blobs([old])
+    audit(request, "file.edit", node.name)
+    return serialize(node, request.user)
+
+
+def subtree(node):
+    out, queue = [node], [node]
+    while queue:
+        kids = list(Node.objects.filter(parent__in=queue))
+        out += kids
+        queue = kids
+    return out
+
+
+def trash(node):
+    node.trashed_at = timezone.now()
+    node.trash_root = True
+    node.save()
+    Node.objects.filter(pk__in=[n.pk for n in subtree(node)[1:]], trashed_at=None).update(trashed_at=node.trashed_at)
+
+
+def restore(node):
+    stamp = node.trashed_at
+    Node.objects.filter(pk__in=[n.pk for n in subtree(node)[1:]], trashed_at=stamp, trash_root=False).update(trashed_at=None)
+    if node.parent and node.parent.trashed_at:
+        node.parent = None
+    node.name = unique_name(node.owner, node.parent, node.name)
+    node.trashed_at, node.trash_root = None, False
+    node.save()
+
+
+def purge(node):
+    blobs = [n.blob for n in subtree(node) if n.blob]
+    node.delete()
+    remove_blobs(blobs)
+
+
+def copy_tree(node, owner, parent, name):
+    new = Node.objects.create(owner=owner, parent=parent, name=name, is_dir=node.is_dir, blob=node.blob,
+                              size=node.size, mime=node.mime, sha256=node.sha256)  # blobs are immutable
+    for child in Node.objects.filter(parent=node, trashed_at=None):
+        copy_tree(child, owner, new, child.name)
+    return new
+
+
+@api("POST")
+def action(request):
+    """Single and bulk actions: rename, move, copy, star, trash, restore, purge."""
+    u, data = request.user, body(request)
+    act, ids = data.get("action"), data.get("ids") or []
+    if not isinstance(ids, list) or not 0 < len(ids) <= 500:
+        raise ApiError("Select between 1 and 500 items.")
+    need = {"rename": "edit", "move": "owner", "copy": "download", "star": "owner", "unstar": "owner",
+            "trash": "delete", "restore": "owner", "purge": "owner", "empty": "owner"}.get(act)
+    if not need:
+        raise ApiError("Unknown action.")
+    with transaction.atomic():
+        nodes = []
+        for i in ids:
+            node = get_node(u, i, "view", trashed=act in ("restore", "purge"))
+            if need not in perms_for(u, node):
+                raise ApiError("You do not have permission to do that.", 403)
+            if act in ("restore", "purge") and not node.trash_root:
+                raise ApiError("Item is not in the trash.")
+            nodes.append(node)
+        for node in nodes:
+            if act == "rename":
+                name = clean_name(data.get("name"))
+                if siblings(node.owner, node.parent).filter(name__iexact=name).exclude(pk=node.pk).exists():
+                    raise ApiError("An item with that name already exists.")
+                node.name = name
+                if not node.is_dir:
+                    node.mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+                node.save()
+            elif act in ("move", "copy"):
+                owner, dest = target_folder(u, data.get("parent"), "upload")
+                if act == "move" and owner != node.owner:
+                    raise ApiError("Items can only be moved within your own drive. Use Copy instead.")
+                if node in ancestors(dest):
+                    raise ApiError("A folder cannot be placed inside itself.")
+                if act == "move":
+                    node.name = unique_name(owner, dest, node.name) if node.parent_id != (dest.pk if dest else None) else node.name
+                    node.parent = dest
+                    node.save()
+                else:
+                    require_space(owner, sum(n.size for n in subtree(node) if not n.trashed_at))
+                    copy_tree(node, owner, dest, unique_name(owner, dest, node.name))
+            elif act in ("star", "unstar"):
+                node.starred = act == "star"
+                node.save()
+            elif act == "trash":
+                trash(node)
+            elif act == "restore":
+                restore(node)
+            elif act == "purge" and Node.objects.filter(pk=node.pk).exists():
+                purge(node)
+    audit(request, f"file.{act}", ", ".join(n.name for n in nodes[:5]))
+    return {"ok": True}

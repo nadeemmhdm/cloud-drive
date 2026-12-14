@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shared with you - CLOUD DRIVE</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/app.css"></head>
+<body><main class="center"><section class="glass card">
+<img src="/logo.svg" alt="CLOUD DRIVE" width="56" height="56">
+{% if locked %}
+<h1>Password required</h1>
+<form method="post">{% csrf_token %}<label>Password<input type="password" name="password" required autofocus></label>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}<button class="btn primary">Open</button></form>
+{% else %}
+<h1>{{ node.name }}</h1>
+<ul class="plain">{% for i in items %}<li class="row"><span>{{ i.name }}</span><span>
+{% if i.is_dir %}<a class="btn" href="/s/{{ token }}/{{ i.pk }}">Open</a>{% else %}
+<a class="btn" href="/s/{{ token }}/{{ i.pk }}?view=1">View</a>{% if download %} <a class="btn primary" href="/s/{{ token }}/{{ i.pk }}?get=1">Download</a>{% endif %}{% endif %}
+</span></li>{% empty %}<li>This folder is empty.</li>{% endfor %}</ul>
+{% endif %}
+</section></main></body></html>
