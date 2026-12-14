@@ -360,3 +360,74 @@ class BackupTests(Helpers, TransactionTestCase):  # snapshots need committed dat
         s = self.admin.get("/api/admin/stats").json()
         self.assertEqual(s["user_files"], 5)
         self.assertEqual(s["allocated"], 3 * GB)
+
+
+class UpdateTests(Base):
+    def _mock_release(self, tag="v9.9.9"):
+        import io
+        payload = json.dumps({
+            "tag_name": tag,
+            "name": f"Release {tag}",
+            "html_url": f"https://github.com/nadeemmhdm/cloud-drive/releases/tag/{tag}",
+            "body": "Bug fixes and improvements.",
+            "published_at": "2026-12-14T00:00:00Z",
+        }).encode()
+        return io.BytesIO(payload)
+
+    def test_update_check_tracks_24h_grace_and_enforces_expiry(self):
+        import time
+        from unittest.mock import patch
+        from .util import get_setting, set_setting
+
+        with patch("urllib.request.urlopen", return_value=self._mock_release("v9.9.9")):
+            st = maintenance.check_update()
+        self.assertTrue(st["available"])
+        self.assertFalse(st["expired"])
+        self.assertEqual(st["latest"], "9.9.9")
+        first_seen = st["first_seen"]
+        self.assertIsNotNone(first_seen)
+
+        # Within 24h: normal API and bootstrap work, indicator is present.
+        boot = self.alice.get("/api/bootstrap").json()
+        self.assertTrue(boot["update"]["available"])
+        self.assertFalse(boot["update"]["expired"])
+        self.assertEqual(self.alice.get("/api/files").status_code, 200)
+
+        # Re-check does not reset first_seen.
+        with patch("urllib.request.urlopen", return_value=self._mock_release("v9.9.9")):
+            st2 = maintenance.check_update()
+        self.assertEqual(st2["first_seen"], first_seen)
+
+        # Offline error preserves detected update and first_seen.
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            st3 = maintenance.check_update()
+        self.assertTrue(st3["available"])
+        self.assertEqual(st3["first_seen"], first_seen)
+        self.assertIn("offline", st3["error"])
+
+        # Simulate 25 hours elapsed: regular API returns 426, exempt endpoints keep working.
+        saved = get_setting("update_status")
+        saved["first_seen"] = time.time() - 25 * 3600
+        set_setting("update_status", saved)
+
+        r = self.alice.get("/api/files")
+        self.assertEqual(r.status_code, 426)
+        self.assertEqual(r.json()["code"], "update_required")
+        self.assertEqual(self.alice.get("/health").status_code, 200)
+        self.assertTrue(self.alice.get("/api/bootstrap").json()["update"]["expired"])
+        self.assertEqual(self.admin.get("/api/admin/stats").status_code, 200)
+
+        # Disabling enforce_update_grace lifts the block.
+        orig = settings.CD.get("enforce_update_grace", True)
+        settings.CD["enforce_update_grace"] = False
+        try:
+            self.assertEqual(self.alice.get("/api/files").status_code, 200)
+        finally:
+            settings.CD["enforce_update_grace"] = orig
+
+        # Once caught up to current version, indicator and expiry clear immediately.
+        saved["latest"] = maintenance.version()
+        set_setting("update_status", saved)
+        self.assertFalse(maintenance.update_state()["available"])
+        self.assertFalse(maintenance.update_state()["expired"])
+        self.assertEqual(self.alice.get("/api/files").status_code, 200)

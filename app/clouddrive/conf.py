@@ -10,7 +10,8 @@ DEFAULTS = {
     "reserve_gb": None, "allow_remote": False, "https": False, "trust_proxy": False,
     "backup_interval_hours": 24, "backup_keep": 7, "trash_days": 30,
     "ai_url": "http://127.0.0.1:8081", "setup_code": "",
-    "update_repo": "nadeemmhdm/cloud-drive", "update_check": True, "auto_update": False,
+    "update_repo": "nadeemmhdm/cloud-drive", "update_check": True, "auto_update": True,
+    "enforce_update_grace": True,
 }
 
 

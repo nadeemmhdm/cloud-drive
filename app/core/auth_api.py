@@ -104,9 +104,11 @@ def accept(user):
 
 @api("GET", auth=False)
 def bootstrap(request):
+    from . import maintenance
     get_token(request)
     return {"server_name": get_setting("server_name", "CLOUD DRIVE"), "setup_needed": not User.objects.filter(is_staff=True).exists(),
             "signup": get_setting("signup", True), "questions": QUESTIONS, "policies": POLICIES,
+            "update": maintenance.update_state(),
             "user": me_data(request.user) if request.user.is_authenticated else None}
 
 

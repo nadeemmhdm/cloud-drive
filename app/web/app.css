@@ -97,3 +97,9 @@ pre.doc{white-space:pre-wrap;font:inherit;max-height:50vh;overflow:auto}
 button:active,.btn:active{transform:scale(.97);box-shadow:none}
 *{scrollbar-width:thin}
 @media (pointer:coarse){button,.btn{min-height:42px}.icon{min-width:42px}}
+/* update indicator */
+.update-bar{padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-left:4px solid var(--accent);border-radius:16px;animation:rise .25s ease both}
+.update-bar.urgent{border-left-color:var(--danger)}
+.update-text{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px}
+.nav-badge{margin-left:auto;font-size:.68rem;font-weight:800;letter-spacing:.04em;padding:2px 7px;border-radius:99px;background:var(--danger);color:#fff}
+pre.cmd{font-family:ui-monospace,Consolas,monospace;font-size:.9rem;padding:10px 14px;border-radius:12px;background:var(--glass);border:1px solid var(--edge);overflow-x:auto;user-select:all}

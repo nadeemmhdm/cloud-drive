@@ -60,12 +60,34 @@ class LanGuard:
 
 
 class ApiGuard:
-    """Turns ApiError into JSON and tracks activity."""
+    """Turns ApiError into JSON, enforces the 24-hour update grace period, and tracks activity."""
+
+    UPDATE_EXEMPT = frozenset({
+        "/health",
+        "/api/bootstrap",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/admin/update-check",
+        "/api/admin/stats",
+    })
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
+        if (request.path.startswith("/api/") or request.path.startswith("/s/")) and request.path not in self.UPDATE_EXEMPT:
+            from . import maintenance
+            st = maintenance.update_state()
+            if st["expired"]:
+                return JsonResponse(
+                    {
+                        "error": f"Update required: CLOUD DRIVE {st['latest']} has been available for more than "
+                                 f"{st['grace_hours']} hours. Please update from {st['current']} to continue.",
+                        "code": "update_required",
+                        "update": st,
+                    },
+                    status=426,
+                )
         u = request.user
         if u.is_authenticated:
             now = timezone.now()

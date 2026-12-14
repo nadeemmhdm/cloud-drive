@@ -633,7 +633,8 @@ def cmd_config(a):
         print(json.dumps({k: ("***" if k in ("secret_key", "setup_code") else v) for k, v in cfg.items()}, indent=2))
         return
     allowed = {"port": int, "bind": str, "hostname": str, "allow_remote": bool, "https": bool, "trust_proxy": bool, "auto_update": bool,
-               "update_check": bool, "backup_interval_hours": float, "backup_keep": int, "trash_days": int,
+               "update_check": bool, "enforce_update_grace": bool, "update_repo": str,
+               "backup_interval_hours": float, "backup_keep": int, "trash_days": int,
                "reserve_gb": float, "extra_hosts": list}
     if a.key not in allowed or a.value is None:
         raise Fail("Usage: clouddrive config KEY VALUE. Keys: " + ", ".join(allowed))
@@ -695,9 +696,33 @@ def latest_release(repo):
 def cmd_check_update(a):
     p = paths()
     repo = read_json(p["config"] / "config.json").get("update_repo", "nadeemmhdm/cloud-drive")
-    now = read_json(p["app"] / "state.json").get("version") or (SOURCE / "VERSION").read_text().strip()
-    new = tag_version(latest_release(repo))
-    print(f"installed {now}, latest {new}: " + ("update available" if version_tuple(new) > version_tuple(now) else "up to date"))
+    state_path = p["app"] / "state.json"
+    state = read_json(state_path)
+    now = state.get("version") or (SOURCE / "VERSION").read_text().strip()
+    release = latest_release(repo)
+    new = tag_version(release)
+    if version_tuple(new) > version_tuple(now):
+        ts = time.time()
+        first_seen = state.get("update_first_seen") if state.get("update_latest") == new else None
+        if not isinstance(first_seen, (int, float)):
+            first_seen = ts
+            state["update_latest"] = new
+            state["update_first_seen"] = first_seen
+            if state_path.parent.exists():
+                write_json(state_path, state)
+        remaining = int(first_seen + 24 * 3600 - ts)
+        if remaining <= 0:
+            print(f"installed {now}, latest {new}: UPDATE REQUIRED (24h grace period expired)")
+        else:
+            hrs, mins = divmod(remaining // 60, 60)
+            print(f"installed {now}, latest {new}: update available ({hrs}h {mins}m remaining on old version)")
+        if release.get("html_url"):
+            print(f"release: {release['html_url']}")
+    else:
+        if state.pop("update_latest", None) is not None or state.pop("update_first_seen", None) is not None:
+            if state_path.parent.exists():
+                write_json(state_path, state)
+        print(f"installed {now}, latest {new}: up to date")
 
 
 def download_signed(p, repo, tmp):
@@ -794,6 +819,8 @@ def cmd_update(a):
         raise Fail("The previous version was restored. User files were not touched.")
     state = read_json(p["app"] / "state.json")
     state["snapshot"] = snapshot
+    state.pop("update_latest", None)
+    state.pop("update_first_seen", None)
     write_json(p["app"] / "state.json", state)
     for d in (p["app"] / "releases").iterdir():  # keep current and previous only
         if d.name not in (name, old):

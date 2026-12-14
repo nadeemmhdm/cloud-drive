@@ -37,7 +37,7 @@ def stats(request):
             "cpu_count": os.cpu_count(), "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
             "memory": meminfo(), "platform": f"{platform.system()} {platform.machine()}",
             "uptime": int(time.time() - STARTED), "version": maintenance.version(), "database": "SQLite (ok)",
-            "ai": ai.status(), "backup_status": get_setting("backup_status"), "update": get_setting("update_status")}
+            "ai": ai.status(), "backup_status": get_setting("backup_status"), "update": maintenance.update_state()}
 
 
 def user_data(u):

@@ -54,8 +54,41 @@ async function api(url, { method = "GET", json, form, raw, headers = {} } = {}) 
   if (!r.ok) { const e = new Error(data.error || `Request failed (${r.status})`); e.status = r.status; e.data = data; throw e; }
   return data;
 }
+const fmtLeft = (sec) => {
+  if (sec == null) return "";
+  if (sec <= 0) return "expired";
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  if (h > 0) return `${h}h ${m}m`;
+  return m > 0 ? `${m}m` : "less than a minute";
+};
+function updateRequiredPage(u) {
+  const admin = S.user && S.user.admin;
+  $("#root").replaceChildren(h("main", { class: "center" }, h("section", { class: "glass card wide" },
+    h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 46, height: 46 }), S.boot?.server_name || "CLOUD DRIVE"),
+    h("h1", {}, "Update required"),
+    h("p", {}, `CLOUD DRIVE ${u.latest} has been available for more than ${u.grace_hours || 24} hours. Version ${u.current} is no longer allowed to run.`),
+    u.release_notes && h("pre", { class: "doc" }, u.release_notes),
+    h("p", { class: "muted" }, "Run this command on the server to update:"),
+    h("pre", { class: "cmd" }, "sudo clouddrive update"),
+    h("div", { class: "row" },
+      btn("Check again", "restore", boot, "btn primary"),
+      admin && btn("Re-check GitHub", "restore", () => run(async () => { await api("/api/admin/update-check", { method: "POST", json: {} }); await boot(); })),
+      u.release_url && h("a", { class: "btn", href: u.release_url, target: "_blank", rel: "noopener noreferrer" }, "View release")))));
+}
+function updateBanner(u) {
+  if (!u || !u.available) return null;
+  const left = u.remaining_seconds;
+  const urgent = left != null && left < 6 * 3600;
+  return h("div", { class: "update-bar glass" + (urgent ? " urgent" : ""), role: "status" },
+    h("div", { class: "update-text" },
+      h("b", {}, `Update available: v${u.latest}`),
+      h("span", { class: "muted" }, ` (installed v${u.current})` + (left != null ? ` — ${fmtLeft(left)} left before this version stops working` : ""))),
+    h("div", { class: "row" },
+      u.release_url && h("a", { class: "btn mini", href: u.release_url, target: "_blank", rel: "noopener noreferrer" }, "Release notes"),
+      S.user?.admin && btn("Update details", null, () => { adminTab = "Overview"; location.hash = "#admin"; }, "btn mini primary")));
+}
 /* run an action and surface any failure to the user */
-const run = async (fn) => { try { return await fn(); } catch (e) { toast(e.message, true); if (e.status === 401) boot(); } };
+const run = async (fn) => { try { return await fn(); } catch (e) { if (e.status === 426 && e.data?.update) return updateRequiredPage(e.data.update); toast(e.message, true); if (e.status === 401) boot(); } };
 
 function modal(title, content, { big, locked } = {}) {
   const d = h("dialog", { class: big ? "big" : "" },
@@ -104,6 +137,7 @@ async function boot() {
   try { S.boot = await api("/api/bootstrap"); } catch (e) { $("#root").replaceChildren(h("main", { class: "center" }, h("section", { class: "glass card" }, h("h1", {}, "Cannot reach the server"), h("p", { class: "muted" }, e.message), btn("Retry", "restore", boot, "btn primary")))); return; }
   S.user = S.boot.user;
   document.title = S.boot.server_name;
+  if (S.boot.update?.expired) return updateRequiredPage(S.boot.update);
   if (S.boot.setup_needed) return setupPage();
   if (!S.user) return authPage("welcome");
   if (S.user.must_change_password) return forcedPassword();
@@ -178,15 +212,16 @@ function reaccept() {
 const NAV = [["home", "Home", "home"], ["drive", "My Drive", "drive"], ["shared", "Shared with me", "users"], ["by-me", "Shared by me", "share"], ["recent", "Recent", "clock"], ["starred", "Starred", "star"], ["trash", "Trash", "trash"],
   ["storage", "Storage", "pie"], ["profile", "Profile", "user"], ["security", "Security", "shield"], ["help", "Help & Support", "help"], ["admin", "Admin Portal", "gear"]];
 function shell() {
+  const hasUpdate = Boolean(S.boot.update?.available);
   const side = h("nav", { class: "side glass", "aria-label": "Main" }, h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 36, height: 36 }), S.boot.server_name),
-    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k }, icon(ic), label)));
+    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k }, icon(ic), label, k === "admin" && hasUpdate && h("span", { class: "nav-badge", title: `Update v${S.boot.update.latest} available` }, "NEW"))));
   const search = h("input", { class: "search", type: "search", placeholder: "Search your files", "aria-label": "Search your files" });
   let timer;
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { S.q = search.value.trim(); if (S.q && !FILE_VIEWS.includes(S.view)) location.hash = "#drive"; else route(true); }, 250); });
   const top = h("header", { class: "top glass" }, h("button", { class: "icon only-small", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, icon("menu")), search,
     ibtn("Notifications", "bell", () => modal("Notifications", h("ul", { class: "plain" }, notes.length ? notes.map((n) => h("li", {}, h("span", { class: "muted" }, n.at.toLocaleTimeString() + "  "), n.text)) : h("li", { class: "muted" }, "Nothing yet.")))),
     ibtn("Switch theme", "moon", toggleTheme), ibtn("Sign out", "out", () => run(async () => { await api("/api/auth/logout", { method: "POST", json: {} }); location.hash = ""; await boot(); })));
-  $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, h("section", { id: "view", class: "panel glass" }))));
+  $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel glass" }))));
 }
 const FILE_VIEWS = ["drive", "shared", "by-me", "recent", "starred", "trash"];
 function route(keepSearch) {
@@ -504,8 +539,17 @@ async function adminPage() {
       h("h2", {}, "System"),
       h("div", { class: "stats" }, [["Users", s.users], ["Active (5 min)", s.active_users], ["Uploads (24h)", s.uploads_24h], ["Uploads running", s.uploads_running], ["CPU cores", s.cpu_count], ["Load (1 min)", s.load == null ? "unavailable" : s.load.toFixed(2)], ["RAM available", s.memory ? fmt(s.memory.available) : "unavailable"], ["RAM total", s.memory ? fmt(s.memory.total) : "unavailable"], ["Uptime", Math.floor(s.uptime / 3600) + " h"], ["Version", s.version], ["Database", s.database], ["AI", s.ai.enabled ? (s.ai.online ? "online" : "offline") : "disabled"]].map(([l, v]) => stat(l, v))),
       h("p", { class: "muted" }, `${s.platform}. Last backup: ${s.backup_status ? s.backup_status.message : "none yet"}`),
-      h("div", { class: "row" }, h("span", {}, s.update?.latest ? `Latest release: ${s.update.latest} (installed ${s.version})` : s.update?.error || "Updates not checked yet."), btn("Check for updates", "restore", () => run(async () => { await api("/api/admin/update-check", { method: "POST", json: {} }); reload(); }))),
-      h("p", { class: "muted" }, "To install an update, run 'sudo clouddrive update' on the server."));
+      h("h2", {}, "Updates"),
+      h("div", { class: "row" }, h("span", {}, s.update?.available
+        ? `Update available: v${s.update.latest} (installed v${s.version})` + (s.update.expired ? " — grace period expired, update required" : s.update.remaining_seconds != null ? ` — ${fmtLeft(s.update.remaining_seconds)} remaining` : "")
+        : s.update?.latest ? `Up to date: v${s.version} (latest v${s.update.latest})`
+        : s.update?.error || "Updates not checked yet."),
+      h("div", { class: "row" },
+        s.update?.release_url && h("a", { class: "btn", href: s.update.release_url, target: "_blank", rel: "noopener noreferrer" }, "View release"),
+        btn("Check for updates", "restore", () => run(async () => { const u = await api("/api/admin/update-check", { method: "POST", json: {} }); S.boot.update = u; if (u.expired) return updateRequiredPage(u); shell(); route(); })))),
+      s.update?.checked && h("p", { class: "muted" }, `Last checked: ${new Date(s.update.checked * 1000).toLocaleString()}` + (s.update?.error ? ` — ${s.update.error}` : "")),
+      s.update?.available && s.update?.release_notes && h("pre", { class: "doc" }, s.update.release_notes),
+      h("p", { class: "muted" }, "To install an update, run 'sudo clouddrive update' on the server. When a new release is detected, this version continues working for 24 hours."));
   } else if (adminTab === "Users") {
     const rows = h("div", {});
     const temp = (u, pw) => modal("Temporary password", h("div", { class: "stack" }, h("p", {}, `Give this to ${u}. It is shown once and must be changed at first sign-in.`), h("input", { value: pw, readonly: true })));
