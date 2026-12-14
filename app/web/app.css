@@ -57,7 +57,23 @@ label.check{display:flex;align-items:center;gap:9px;font-weight:400}
 form,.stack{display:grid;gap:13px}
 
 /* signed-out / splash */
-.splash{display:grid;place-items:center;height:100vh}.splash img{animation:pulse 1.4s ease-in-out infinite}
+.splash{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;height:100vh}
+.splash-label{font-weight:700;font-size:.95rem;letter-spacing:.14em;color:var(--muted)}
+
+/*
+ * From Uiverse.io by SelfMadeSystem - https://uiverse.io/SelfMadeSystem/pretty-treefrog-77
+ * MIT License, Copyright (c) SelfMadeSystem (SelfMadeSystem)
+ */
+.ui-loader{display:flex;align-items:center;margin:0.25em 0;position:relative}
+.ui-loader-defs{position:absolute}
+.ui-loader-svg{display:inline-block}
+.ui-loader-gap{width:0.5em}
+.ui-loader-dash{animation:uiLoaderDashArray 2s ease-in-out infinite,uiLoaderDashOffset 2s linear infinite}
+.ui-loader-spin{animation:uiLoaderSpinDashArray 2s ease-in-out infinite,uiLoaderSpin 8s ease-in-out infinite,uiLoaderDashOffset 2s linear infinite;transform-origin:center}
+@keyframes uiLoaderDashArray{0%{stroke-dasharray:0 1 359 0}50%{stroke-dasharray:0 359 1 0}100%{stroke-dasharray:359 1 0 0}}
+@keyframes uiLoaderSpinDashArray{0%{stroke-dasharray:270 90}50%{stroke-dasharray:0 360}100%{stroke-dasharray:270 90}}
+@keyframes uiLoaderDashOffset{0%{stroke-dashoffset:365}100%{stroke-dashoffset:5}}
+@keyframes uiLoaderSpin{0%{rotate:0deg}12.5%,25%{rotate:270deg}37.5%,50%{rotate:540deg}62.5%,75%{rotate:810deg}87.5%,100%{rotate:1080deg}}
 .center{min-height:100vh;display:grid;place-items:center;padding:24px}
 .card{width:min(440px,100%);padding:32px;display:grid;gap:16px;border-radius:24px;animation:popIn .35s cubic-bezier(.2,.8,.2,1) both}
 .card.wide{width:min(620px,100%)}
