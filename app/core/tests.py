@@ -490,3 +490,40 @@ class NewFeaturesTests(Base):
         r = self.alice.get(f"/api/files/{item['id']}/content?inline=1&thumb=1")
         self.assertEqual(r.status_code, 200)
         self.assertIn("max-age=3600", r["Cache-Control"])
+
+    def test_gallery_and_music_views(self):
+        self.upload(self.alice, "sunset.jpg", b"jpg-bytes")
+        self.upload(self.alice, "clip.mp4", b"mp4-bytes")
+        self.upload(self.alice, "song.mp3", b"mp3-bytes")
+        self.upload(self.alice, "doc.txt", b"text-bytes")
+        gal = [i["name"] for i in self.alice.get("/api/files?view=gallery").json()["items"]]
+        self.assertEqual(set(gal), {"sunset.jpg", "clip.mp4"})
+        mus = [i["name"] for i in self.alice.get("/api/files?view=music").json()["items"]]
+        self.assertEqual(mus, ["song.mp3"])
+
+    def test_duplicate_finder_and_storage_cleanup(self):
+        self.upload(self.alice, "dup1.bin", b"A" * 500)
+        self.upload(self.alice, "dup2.bin", b"A" * 500)
+        self.upload(self.alice, "big.bin", b"B" * 1200)
+        rep = self.alice.get("/api/storage/report").json()
+        self.assertEqual(rep["reclaimable"], 500)
+        self.assertEqual(len(rep["duplicate_groups"]), 1)
+        self.assertEqual(rep["biggest"][0]["name"], "big.bin")
+        cleaned = self.post(self.alice, "/api/storage/cleanup", {"action": "dedupe"})
+        self.assertEqual(cleaned["removed"], 1)
+        self.assertEqual(cleaned["freed_bytes"], 500)
+        emptied = self.post(self.alice, "/api/storage/cleanup", {"action": "empty_trash"})
+        self.assertEqual(emptied["removed"], 1)
+        self.assertEqual(emptied["freed_bytes"], 500)
+        self.assertEqual(self.alice.get("/api/storage/report").json()["reclaimable"], 0)
+
+    def test_phone_auto_upload_check_skips_existing(self):
+        first = self.post(self.alice, "/api/uploads/auto-check", {"items": [{"name": "IMG_001.jpg", "size": 9}]})
+        self.assertEqual(first["missing"], [0])
+        self.assertEqual(first["skipped"], 0)
+        self.upload(self.alice, "IMG_001.jpg", b"123456789", parent=first["folder_id"])
+        second = self.post(self.alice, "/api/uploads/auto-check", {
+            "items": [{"name": "IMG_001.jpg", "size": 9}, {"name": "IMG_002.jpg", "size": 4}]
+        })
+        self.assertEqual(second["missing"], [1])
+        self.assertEqual(second["skipped"], 1)

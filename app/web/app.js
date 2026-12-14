@@ -209,7 +209,7 @@ function reaccept() {
 }
 
 /* ---------- shell ---------- */
-const NAV = [["home", "Home", "home"], ["drive", "My Drive", "drive"], ["shared", "Shared with me", "users"], ["by-me", "Shared by me", "share"], ["recent", "Recent", "clock"], ["starred", "Starred", "star"], ["trash", "Trash", "trash"],
+const NAV = [["home", "Home", "home"], ["drive", "My Drive", "drive"], ["gallery", "Gallery", "image"], ["music", "Music", "music"], ["shared", "Shared with me", "users"], ["by-me", "Shared by me", "share"], ["recent", "Recent", "clock"], ["starred", "Starred", "star"], ["trash", "Trash", "trash"],
   ["storage", "Storage", "pie"], ["profile", "Profile", "user"], ["security", "Security", "shield"], ["help", "Help & Support", "help"], ["admin", "Admin Portal", "gear"]];
 function shell() {
   const hasUpdate = Boolean(S.boot.update?.available);
@@ -234,7 +234,7 @@ function route(keepSearch) {
   for (const a of document.querySelectorAll(".side a")) a.classList.toggle("on", a.dataset.view === S.view);
   $(".side").classList.remove("open");
   document.querySelector(".menu")?.remove();
-  const pages = { home: homePage, storage: storagePage, profile: profilePage, security: securityPage, help: helpPage, admin: adminPage };
+  const pages = { home: homePage, gallery: galleryPage, music: musicPage, storage: storagePage, profile: profilePage, security: securityPage, help: helpPage, admin: adminPage };
   run(pages[S.view] || filesPage);
 }
 window.addEventListener("hashchange", () => route());
@@ -418,8 +418,8 @@ function uploadPanel() {
   return p;
 }
 let queue = Promise.resolve();
-function uploadFiles(files) {
-  const parent = S.folder;
+function uploadFiles(files, targetParent) {
+  const parent = targetParent !== undefined ? targetParent : S.folder;
   for (const file of files) {
     const bar = h("i", { style: "width:0" }), status = h("span", { class: "muted" }, "Waiting");
     let cancelled = false, id = null;
@@ -477,11 +477,237 @@ async function homePage() {
     h("div", { class: "row" }, btn("Open My Drive", "drive", () => (location.hash = "#drive"), "primary")),
     h("h2", {}, "Recent files"), S.items.length ? h("div", { class: "items" }, S.items.map(card)) : empty("up", "No files yet. Upload something from My Drive."));
 }
+/* ---------- gallery, slideshow, audio playlists & auto-upload ---------- */
+const isVideo = (i) => !i.dir && (/^video\//.test(i.mime) || /\.(mp4|webm|ogg|mov|m4v|mkv)$/i.test(i.name));
+let galleryFilter = "all";
+let autoUploadStatus = "";
+
+function openSlideshow(items, startIdx = 0) {
+  if (!items.length) return;
+  let idx = startIdx, timer = null, playing = false;
+  const stage = h("div", { class: "lb-stage" });
+  const titleEl = h("div", { class: "lb-title" });
+  const countEl = h("span", { class: "muted" });
+  const playBtn = btn("Slideshow", "clock", togglePlay, "mini");
+  const dlBtn = h("a", { class: "btn mini" }, icon("down"), "Download");
+  const stop = () => { if (timer) { clearInterval(timer); timer = null; } playing = false; playBtn.querySelector("span").textContent = "Slideshow"; };
+  const close = () => { stop(); document.removeEventListener("keydown", onKey); box.remove(); };
+  function togglePlay() {
+    if (playing) { stop(); return; }
+    playing = true;
+    playBtn.querySelector("span").textContent = "Pause";
+    timer = setInterval(() => { if (!isVideo(items[idx])) go(1); }, 5000);
+  }
+  function go(delta) { idx = (idx + delta + items.length) % items.length; draw(); }
+  function onKey(e) {
+    if (e.key === "Escape") close();
+    else if (e.key === "ArrowLeft") go(-1);
+    else if (e.key === "ArrowRight") go(1);
+    else if (e.key === " ") { e.preventDefault(); togglePlay(); }
+  }
+  function draw() {
+    const it = items[idx];
+    const src = contentUrl(it, true);
+    titleEl.textContent = it.name;
+    countEl.textContent = `${idx + 1} / ${items.length}  (${fmt(it.size)})`;
+    dlBtn.href = contentUrl(it);
+    dlBtn.download = it.name;
+    const media = isVideo(it)
+      ? h("video", { class: "lb-media", src, controls: true, autoplay: true })
+      : h("img", { class: "lb-media", src, alt: it.name });
+    stage.replaceChildren(media);
+  }
+  const box = h("div", { class: "lightbox", role: "dialog", "aria-modal": "true", "aria-label": "Media slideshow" },
+    h("div", { class: "lb-top" }, h("div", {}, titleEl, countEl), h("div", { class: "row" }, playBtn, dlBtn, ibtn("Close", "x", close))),
+    h("div", { class: "lb-body" },
+      items.length > 1 && h("button", { type: "button", class: "lb-nav lb-prev", "aria-label": "Previous", onclick: () => go(-1) }, "<"),
+      stage,
+      items.length > 1 && h("button", { type: "button", class: "lb-nav lb-next", "aria-label": "Next", onclick: () => go(1) }, ">")));
+  document.body.append(box);
+  document.addEventListener("keydown", onKey);
+  draw();
+}
+
+const _idb = () => new Promise((res, rej) => {
+  const req = indexedDB.open("clouddrive-autoupload", 1);
+  req.onupgradeneeded = () => req.result.createObjectStore("handles");
+  req.onsuccess = () => res(req.result);
+  req.onerror = () => rej(req.error);
+});
+async function saveDirHandle(handle) {
+  const db = await _idb();
+  return new Promise((res, rej) => { const tx = db.transaction("handles", "readwrite"); tx.objectStore("handles").put(handle, "camera"); tx.oncomplete = res; tx.onerror = rej; });
+}
+async function loadDirHandle() {
+  try {
+    const db = await _idb();
+    return new Promise((res) => { const tx = db.transaction("handles", "readonly"); const r = tx.objectStore("handles").get("camera"); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); });
+  } catch { return null; }
+}
+async function backupCameraFiles(fileList) {
+  const files = [...fileList].filter((f) => f && (f.type.startsWith("image/") || f.type.startsWith("video/") || /\.(png|jpe?g|gif|webp|avif|bmp|mp4|mov|webm|m4v|mkv)$/i.test(f.name)));
+  if (!files.length) { toast("No photos or videos found to back up."); return; }
+  const check = await api("/api/uploads/auto-check", {
+    method: "POST",
+    json: { items: files.map((f) => ({ name: f.name, size: f.size, stamp: String(f.lastModified || "") })) },
+  });
+  const toSend = check.missing.map((i) => files[i]);
+  autoUploadStatus = `${toSend.length} new to upload, ${check.skipped} already backed up (${check.folder_name}).`;
+  if (toSend.length) {
+    uploadFiles(toSend, check.folder_id);
+    toast(`Backing up ${toSend.length} new photo(s)/video(s) to ${check.folder_name}.`);
+  } else {
+    toast(`All ${check.skipped} photo(s)/video(s) are already backed up.`);
+  }
+  try { localStorage.lastAutoBackup = new Date().toLocaleString(); } catch { /* ignore */ }
+}
+async function syncLinkedFolder(handle, silent) {
+  if (!handle) return;
+  const perm = handle.queryPermission ? await handle.queryPermission({ mode: "read" }) : "granted";
+  if (perm !== "granted") {
+    if (silent) return;
+    if ((await handle.requestPermission({ mode: "read" })) !== "granted") return;
+  }
+  const files = [];
+  for await (const entry of handle.values()) {
+    if (entry.kind === "file") files.push(await entry.getFile());
+  }
+  await backupCameraFiles(files);
+}
+
+async function galleryPage() {
+  skeleton();
+  const r = await api("/api/files?view=gallery");
+  if (S.view !== "gallery") return;
+  const all = r.items;
+  const items = galleryFilter === "photos" ? all.filter(isImage) : galleryFilter === "videos" ? all.filter(isVideo) : all;
+  const picker = h("input", { type: "file", accept: "image/*,video/*", multiple: true, hidden: true, onchange: () => run(async () => { await backupCameraFiles(picker.files); picker.value = ""; await galleryPage(); }) });
+  const canPickDir = typeof window.showDirectoryPicker === "function";
+  let lastBackup = "";
+  try { lastBackup = localStorage.lastAutoBackup || ""; } catch { /* ignore */ }
+  const autoBox = h("div", { class: "qr-box" },
+    h("div", { class: "stack", style: "flex:1;min-width:220px" },
+      h("b", {}, "Phone auto-upload (Photos / Camera Roll)"),
+      h("p", { class: "muted" }, autoUploadStatus || (lastBackup ? `Last backup: ${lastBackup}` : "Automatically skips photos and videos already backed up.")),
+      h("div", { class: "row" },
+        btn("Back up photos now", "up", () => picker.click(), "primary"),
+        canPickDir && btn("Link camera folder", "drive", () => run(async () => {
+          const handle = await window.showDirectoryPicker({ mode: "read" });
+          await saveDirHandle(handle);
+          await syncLinkedFolder(handle, false);
+          await galleryPage();
+        })),
+        canPickDir && btn("Sync linked folder", "restore", () => run(async () => {
+          const handle = await loadDirHandle();
+          if (!handle) { toast("No folder linked yet. Click 'Link camera folder' first.", true); return; }
+          await syncLinkedFolder(handle, false);
+          await galleryPage();
+        }))),
+      picker));
+  const tabs = h("div", { class: "tabs" }, [["all", "All"], ["photos", "Photos"], ["videos", "Videos"]].map(([k, lbl]) =>
+    h("button", { class: galleryFilter === k ? "on" : "", onclick: () => { galleryFilter = k; run(galleryPage); } }, lbl)));
+  const grid = items.length ? h("div", { class: "gallery-grid" }, items.map((it, i) => {
+    const mediaEl = isImage(it)
+      ? h("img", { src: contentUrl(it, true) + "&thumb=1", loading: "lazy", decoding: "async", alt: it.name })
+      : h("div", { class: "vid-tile" }, icon("video"), h("span", { class: "badge" }, "Video"));
+    return h("button", { type: "button", class: "gallery-item", title: it.name, onclick: () => openSlideshow(items, i) }, mediaEl, h("span", { class: "g-cap" }, it.name));
+  })) : empty("image", "No photos or videos yet. Back up photos above or upload to My Drive.");
+  show(
+    h("div", { class: "row" }, h("h1", {}, "Gallery"), items.length > 0 && btn("Start slideshow", "image", () => openSlideshow(items, 0), "primary")),
+    autoBox, tabs, grid);
+}
+
+let audioState = { idx: -1, shuffle: false, autoNext: true };
+async function musicPage() {
+  skeleton();
+  const r = await api("/api/files?view=music");
+  if (S.view !== "music") return;
+  const tracks = r.items;
+  if (!tracks.length) {
+    return show(h("h1", {}, "Music & Playlists"), empty("music", "No audio files yet. Upload MP3, FLAC, WAV, or OGG files to My Drive."));
+  }
+  const player = h("audio", { controls: true, style: "width:100%" });
+  const nowTitle = h("b", {}, "Select a track to play");
+  const rows = [];
+  const playAt = (i) => {
+    if (i < 0 || i >= tracks.length) return;
+    audioState.idx = i;
+    const t = tracks[i];
+    player.src = contentUrl(t, true);
+    nowTitle.textContent = t.name;
+    rows.forEach((el, j) => el.classList.toggle("on", j === i));
+    player.play().catch(() => {});
+  };
+  const next = () => {
+    if (audioState.shuffle && tracks.length > 1) {
+      let n = audioState.idx;
+      while (n === audioState.idx) n = Math.floor(Math.random() * tracks.length);
+      playAt(n);
+    } else {
+      playAt((audioState.idx + 1) % tracks.length);
+    }
+  };
+  const prev = () => playAt((audioState.idx - 1 + tracks.length) % tracks.length);
+  player.addEventListener("ended", () => { if (audioState.autoNext) next(); });
+  const list = h("ul", { class: "plain playlist" }, tracks.map((t, i) => {
+    const row = h("li", { class: "row track-row" + (i === audioState.idx ? " on" : ""), onclick: () => playAt(i) },
+      h("span", { class: "name" }, t.name), h("span", { class: "muted" }, fmt(t.size)));
+    rows.push(row);
+    return row;
+  }));
+  const shufBtn = btn(audioState.shuffle ? "Shuffle: On" : "Shuffle: Off", "copy", () => { audioState.shuffle = !audioState.shuffle; shufBtn.querySelector("span").textContent = audioState.shuffle ? "Shuffle: On" : "Shuffle: Off"; }, "mini");
+  const autoBtn = btn(audioState.autoNext ? "Auto-next: On" : "Auto-next: Off", "clock", () => { audioState.autoNext = !audioState.autoNext; autoBtn.querySelector("span").textContent = audioState.autoNext ? "Auto-next: On" : "Auto-next: Off"; }, "mini");
+  show(
+    h("h1", {}, "Music & Playlists"),
+    h("div", { class: "stack stat" },
+      h("div", { class: "row" }, nowTitle, h("div", { class: "row" }, btn("Prev", null, prev, "mini"), btn("Play all", "music", () => playAt(0), "mini primary"), btn("Next", null, next, "mini"), shufBtn, autoBtn)),
+      player),
+    list);
+}
+
 async function storagePage() {
-  const me = (await api("/api/auth/profile")).user;
-  show(h("h1", {}, "Storage"), h("p", {}, `${fmt(me.used)} of ${fmt(me.quota)} used`), meter(me.used, me.quota),
-    h("p", { class: "muted" }, "Files in Trash count towards your quota until deleted forever. Trash is emptied automatically after 30 days."),
-    h("div", { class: "row" }, btn("Review trash", "trash", () => (location.hash = "#trash"))));
+  skeleton();
+  const r = await api("/api/storage/report");
+  if (S.view !== "storage") return;
+  const cleanup = (action, msg) => run(async () => {
+    if (!confirm(msg)) return;
+    const out = await api("/api/storage/cleanup", { method: "POST", json: { action } });
+    toast(`Cleaned ${out.removed} item(s), freed ${fmt(out.freed_bytes)}.`);
+    await storagePage();
+  });
+  show(
+    h("h1", {}, "Storage & Cleanup"),
+    h("div", { class: "stats" },
+      stat("Used", fmt(r.used)),
+      stat("Available", fmt(Math.max(0, r.quota - r.used))),
+      stat("Duplicate waste", fmt(r.reclaimable)),
+      stat("Trash", fmt(r.trash_bytes))),
+    meter(r.used, r.quota),
+    h("div", { class: "row" },
+      r.reclaimable > 0 && btn(`Clean duplicates (free ${fmt(r.reclaimable)})`, "copy", () => cleanup("dedupe", `Move duplicate copies to Trash and free ${fmt(r.reclaimable)}? The oldest copy of each file is kept.`), "primary"),
+      r.trash_count > 0 && btn(`Empty trash (free ${fmt(r.trash_bytes)})`, "trash", () => cleanup("empty_trash", `Permanently delete ${r.trash_count} item(s) in Trash to free ${fmt(r.trash_bytes)}?`), "danger"),
+      btn("Review trash", "trash", () => (location.hash = "#trash"))),
+    h("h2", {}, "Duplicate files"),
+    r.duplicate_groups.length ? table(["File (kept)", "Copies", "Wasted", "Extra locations", ""], r.duplicate_groups.map((g) => [
+      h("div", {}, h("b", {}, g.keep.name), h("div", { class: "muted" }, g.keep.path)),
+      `${g.count}x (${fmt(g.size)})`,
+      fmt(g.wasted),
+      h("div", { class: "muted" }, g.extras.map((e) => `${e.path}/${e.name}`).join(", ")),
+      btn("Trash extras", "trash", () => run(async () => {
+        await api("/api/files/action", { method: "POST", json: { action: "trash", ids: g.extras.map((e) => e.id) } });
+        toast(`Moved ${g.extras.length} duplicate(s) to Trash.`);
+        await storagePage();
+      }), "mini"),
+    ])) : h("p", { class: "muted" }, "No duplicate files found."),
+    h("h2", {}, "Biggest files"),
+    r.biggest.length ? table(["Name", "Folder", "Size", ""], r.biggest.map((f) => [
+      h("b", {}, f.name), f.path, fmt(f.size),
+      btn("Trash", "trash", () => run(async () => {
+        await api("/api/files/action", { method: "POST", json: { action: "trash", ids: [f.id] } });
+        toast(`Moved ${f.name} to Trash.`);
+        await storagePage();
+      }), "mini"),
+    ])) : h("p", { class: "muted" }, "No files uploaded yet."));
 }
 async function profilePage() {
   const me = (await api("/api/auth/profile")).user;

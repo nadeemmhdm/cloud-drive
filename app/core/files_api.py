@@ -133,6 +133,14 @@ def listing(request):
                  if "view" in perms_for(u, s.node) and not s.node.trashed_at]
     elif view == "by-me":
         items = mine.filter(Q(shares__isnull=False) | Q(links__revoked=False)).distinct()
+    elif view == "gallery":
+        media = [n for n in mine.filter(is_dir=False).order_by("-modified")[:500]
+                 if effective_mime(n).startswith(("image/", "video/"))]
+        items = media
+    elif view == "music":
+        audio = [n for n in mine.filter(is_dir=False).order_by("name")[:500]
+                 if effective_mime(n).startswith("audio/")]
+        items = audio
     else:
         raise ApiError("Unknown view.")
     out = [serialize(n, u) for n in items]
@@ -492,3 +500,118 @@ def action(request):
                 purge(node)
     audit(request, f"file.{act}", ", ".join(n.name for n in nodes[:5]))
     return {"ok": True}
+
+
+def _folder_path(node):
+    parts = [n.name for n in reversed(ancestors(node.parent))] if node.parent_id else []
+    return "/".join(parts) or "My Drive"
+
+
+@api("GET")
+def storage_report(request):
+    u = request.user
+    files = list(Node.objects.filter(owner=u, is_dir=False, trashed_at=None).select_related("parent"))
+    by_hash = {}
+    for n in files:
+        if n.sha256 and n.size > 0:
+            by_hash.setdefault(n.sha256, []).append(n)
+    duplicates = []
+    reclaimable = 0
+    for digest, group in by_hash.items():
+        if len(group) < 2:
+            continue
+        group.sort(key=lambda x: (x.created, str(x.pk)))
+        wasted = group[0].size * (len(group) - 1)
+        reclaimable += wasted
+        duplicates.append({
+            "sha256": digest,
+            "size": group[0].size,
+            "wasted": wasted,
+            "count": len(group),
+            "keep": {"id": str(group[0].pk), "name": group[0].name, "path": _folder_path(group[0]), "modified": group[0].modified.isoformat()},
+            "extras": [{"id": str(x.pk), "name": x.name, "path": _folder_path(x), "modified": x.modified.isoformat()} for x in group[1:]],
+        })
+    duplicates.sort(key=lambda g: g["wasted"], reverse=True)
+    biggest = sorted(files, key=lambda x: x.size, reverse=True)[:20]
+    trash_nodes = Node.objects.filter(owner=u, is_dir=False, trashed_at__isnull=False)
+    trash_bytes = sum(n.size for n in trash_nodes)
+    trash_roots = Node.objects.filter(owner=u, trash_root=True).count()
+    return {
+        "used": usage(u),
+        "quota": u.quota_bytes,
+        "reclaimable": reclaimable,
+        "duplicate_groups": duplicates[:50],
+        "biggest": [{
+            "id": str(n.pk), "name": n.name, "size": n.size, "mime": n.mime,
+            "modified": n.modified.isoformat(), "path": _folder_path(n),
+        } for n in biggest],
+        "trash_bytes": trash_bytes,
+        "trash_count": trash_roots,
+    }
+
+
+@api("POST")
+def storage_cleanup(request):
+    u = request.user
+    act = body(request).get("action")
+    removed = 0
+    freed = 0
+    with transaction.atomic():
+        if act == "dedupe":
+            files = list(Node.objects.filter(owner=u, is_dir=False, trashed_at=None).order_by("created", "pk"))
+            seen = set()
+            for n in files:
+                if not n.sha256 or n.size <= 0:
+                    continue
+                if n.sha256 in seen:
+                    trash(n)
+                    removed += 1
+                    freed += n.size
+                else:
+                    seen.add(n.sha256)
+        elif act == "empty_trash":
+            roots = list(Node.objects.filter(owner=u, trash_root=True))
+            for root in roots:
+                if Node.objects.filter(pk=root.pk).exists():
+                    freed += sum(x.size for x in subtree(root) if not x.is_dir)
+                    purge(root)
+                    removed += 1
+        else:
+            raise ApiError("Unknown cleanup action.")
+    audit(request, f"storage.{act}", f"{removed} items, {freed} bytes")
+    return {"ok": True, "removed": removed, "freed_bytes": freed, "used": usage(u)}
+
+
+def _ensure_camera_folder(user):
+    photos = Node.objects.filter(owner=user, parent=None, is_dir=True, trashed_at=None, name__iexact="Photos").first()
+    if not photos:
+        photos = Node.objects.create(owner=user, parent=None, name="Photos", is_dir=True)
+    cam = Node.objects.filter(owner=user, parent=photos, is_dir=True, trashed_at=None, name__iexact="Camera Roll").first()
+    if not cam:
+        cam = Node.objects.create(owner=user, parent=photos, name="Camera Roll", is_dir=True)
+    return cam
+
+
+@api("POST")
+def auto_upload_check(request):
+    """Ensure Photos/Camera Roll exists and tell the client which files are not yet backed up."""
+    u = request.user
+    data = body(request)
+    items = data.get("items") or []
+    if not isinstance(items, list) or len(items) > 1000:
+        raise ApiError("Invalid file list.")
+    with transaction.atomic():
+        cam = _ensure_camera_folder(u)
+    existing = set(
+        (n.lower(), s) for n, s in Node.objects.filter(owner=u, parent=cam, is_dir=False, trashed_at=None).values_list("name", "size")
+    )
+    missing = []
+    skipped = 0
+    for idx, entry in enumerate(items):
+        name = str(entry.get("name", "")).strip().lower()
+        size = int(entry.get("size", -1))
+        if (name, size) in existing:
+            skipped += 1
+        else:
+            missing.append(idx)
+    return {"folder_id": str(cam.pk), "folder_name": "Photos / Camera Roll", "missing": missing, "skipped": skipped}
