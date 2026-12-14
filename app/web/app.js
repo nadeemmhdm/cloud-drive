@@ -283,9 +283,17 @@ function drawFiles() {
       : empty(S.view === "trash" ? "trash" : "drive", S.q ? "No files match your search." : canAdd ? "This folder is empty. Drop files here or use Upload." : "Nothing here yet."),
   );
 }
+const isImage = (i) => !i.dir && (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(i.mime) || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(i.name));
 function card(item) {
   const pick = h("input", { type: "checkbox", class: "pick", checked: S.selected.has(item.id), "aria-label": "Select " + item.name, onclick: (e) => { e.stopPropagation(); e.target.checked ? S.selected.add(item.id) : S.selected.delete(item.id); drawFiles(); } });
-  const thumb = h("div", { class: "thumb" }, !item.dir && /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(item.mime) && item.size < 8e6 ? h("img", { src: contentUrl(item, true), loading: "lazy", alt: "" }) : icon(typeIcon(item)));
+  const thumb = h("div", { class: "thumb" });
+  if (isImage(item) && item.size < 50e6) {
+    const img = h("img", { src: contentUrl(item, true) + "&thumb=1", loading: "lazy", decoding: "async", alt: "" });
+    img.addEventListener("error", () => thumb.replaceChildren(icon("image")));
+    thumb.append(img);
+  } else {
+    thumb.append(icon(typeIcon(item)));
+  }
   const more = h("button", { class: "icon more", "aria-label": "Actions for " + item.name, onclick: (e) => { e.stopPropagation(); menu(item, e.currentTarget); } }, icon("more"));
   return h("article", { class: "item" + (S.selected.has(item.id) ? " sel" : ""), tabindex: 0, onclick: () => open(item), oncontextmenu: (e) => { e.preventDefault(); menu(item, more); }, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(item); } },
     pick, thumb, h("div", { style: "min-width:0;padding-right:26px" }, h("div", { class: "name", title: item.name }, item.name), h("div", { class: "muted" }, (item.dir ? "Folder" : fmt(item.size)) + (can(item, "owner") ? "" : ", " + item.owner) + (item.starred ? ", starred" : ""))), more);
@@ -294,7 +302,7 @@ function actionsFor(items) {
   const all = (p) => items.every((i) => can(i, p));
   if (S.view === "trash") return [["Restore", "restore", () => act("restore", items)], ["Delete forever", "trash", () => act("purge", items)]];
   return [
-    items.some((i) => !i.dir) && all("download") && ["Download", "down", () => items.filter((i) => !i.dir).forEach(download)],
+    items.length > 0 && all("download") && [items.length === 1 && items[0].dir ? "Download as ZIP" : "Download", "down", () => items.forEach(download)],
     all("owner") && ["Move", "move", () => pickFolder("move", items)],
     all("download") && ["Copy", "copy", () => pickFolder("copy", items)],
     all("owner") && [items.every((i) => i.starred) ? "Unstar" : "Star", "star", () => act(items.every((i) => i.starred) ? "unstar" : "star", items)],
@@ -322,8 +330,9 @@ const act = (action, items, extra = {}) => run(async () => {
   S.selected.clear(); toast("Done."); await filesPage();
 });
 function download(item) {
-  const a = h("a", { href: contentUrl(item), download: item.name }); document.body.append(a); a.click(); a.remove();
-  toast(`Downloading ${item.name}`);
+  const label = item.dir ? `${item.name}.zip` : item.name;
+  const a = h("a", { href: contentUrl(item), download: label }); document.body.append(a); a.click(); a.remove();
+  toast(item.dir ? `Downloading ${label}...` : `Downloading ${item.name}`);
 }
 async function newFolder() {
   const name = await ask("New folder", "Folder name");
@@ -362,7 +371,7 @@ function open(item) {
     }).catch((e) => body.replaceChildren(h("p", { class: "error" }, e.message), actions));
     return;
   }
-  const el = /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(item.mime) ? h("img", { class: "preview", src, alt: item.name })
+  const el = isImage(item) ? h("img", { class: "preview", src, alt: item.name })
     : /^video\//.test(item.mime) ? h("video", { class: "preview", src, controls: true })
     : /^audio\//.test(item.mime) ? h("audio", { src, controls: true, style: "width:100%" })
     : item.mime === "application/pdf" ? h("iframe", { class: "preview", src, title: item.name })
@@ -377,15 +386,15 @@ function shareDialog(item) {
     const r = await api(`/api/files/${item.id}/shares`);
     body.replaceChildren(
       h("h2", {}, "People"),
-      h("ul", { class: "plain" }, r.users.map((u) => h("li", { class: "row" }, h("span", {}, h("b", {}, u.username), " ", h("span", { class: "muted" }, u.perms.join(", "))),
+      h("ul", { class: "plain" }, r.users.map((u) => h("li", { class: "row" }, h("span", {}, h("b", {}, u.username), " ", h("span", { class: "muted" }, u.perms.join(", ") + (u.expires_in ? `, ${u.expires_in}` : ", no expiry"))),
         btn("Remove", "x", () => run(async () => { await api(`/api/files/${item.id}/shares?share=${u.id}`, { method: "DELETE" }); draw(); }))))),
-      form([field("Username (sharing again replaces permissions)", "username"), h("div", { class: "row" }, PERMS.map(([p, l]) => check(l, p, p === "view" || p === "download")))], "Share", async (d) => {
-        await api(`/api/files/${item.id}/shares`, { method: "POST", json: { username: d.username, perms: PERMS.map((p) => p[0]).filter((p) => d[p]) } }); toast("Shared."); draw();
+      form([field("Username (sharing again replaces permissions)", "username"), select("Access time", "days", [["0", "No expiry"], ["1", "1 day"], ["7", "7 days"], ["30", "30 days"]], "7"), h("div", { class: "row" }, PERMS.map(([p, l]) => check(l, p, p === "view" || p === "download")))], "Share", async (d) => {
+        await api(`/api/files/${item.id}/shares`, { method: "POST", json: { username: d.username, days: Number(d.days || 0), perms: PERMS.map((p) => p[0]).filter((p) => d[p]) } }); toast("Shared."); draw();
       }),
       h("h2", {}, "Links (local network only)"),
-      h("ul", { class: "plain" }, r.links.map((l) => h("li", { class: "row" }, h("span", { class: "muted" }, `${l.protected ? "Password, " : ""}${l.expires ? "expires " + when(l.expires) : "no expiry"}, ${l.hits} opens`),
+      h("ul", { class: "plain" }, r.links.map((l) => h("li", { class: "row" }, h("span", { class: "muted" }, `${l.protected ? "Password, " : ""}${l.expires_in || "no expiry"}${l.max_downloads != null ? `, ${l.remaining_downloads}/${l.max_downloads} downloads left` : ""}, ${l.hits} opens`),
         btn("Revoke", "x", () => run(async () => { await api("/api/links/" + l.id, { method: "DELETE" }); draw(); }))))),
-      form([field("Password (optional)", "password", { required: false, type: "password" }), field("Expires after days (0 = never)", "days", { type: "number", min: 0, value: 7 }), check("Allow download", "download", true)], "Create link", async (d) => {
+      form([field("Password (optional)", "password", { required: false, type: "password" }), field("Expires after days (0 = never)", "days", { type: "number", min: 0, value: 7 }), field("Max downloads (0 = unlimited)", "max_downloads", { type: "number", min: 0, value: 0 }), check("Allow download", "download", true)], "Create link", async (d) => {
         const made = await api(`/api/files/${item.id}/link`, { method: "POST", json: d });
         const out = h("input", { value: made.url, readonly: true, "aria-label": "Share link" });
         modal("Your link", h("div", { class: "stack" }, h("p", { class: "muted" }, "Copy it now; it is shown only once."), out, btn("Copy", "copy", () => { out.select(); document.execCommand("copy"); toast("Link copied."); }, "primary")));
@@ -539,6 +548,13 @@ async function adminPage() {
       h("h2", {}, "System"),
       h("div", { class: "stats" }, [["Users", s.users], ["Active (5 min)", s.active_users], ["Uploads (24h)", s.uploads_24h], ["Uploads running", s.uploads_running], ["CPU cores", s.cpu_count], ["Load (1 min)", s.load == null ? "unavailable" : s.load.toFixed(2)], ["RAM available", s.memory ? fmt(s.memory.available) : "unavailable"], ["RAM total", s.memory ? fmt(s.memory.total) : "unavailable"], ["Uptime", Math.floor(s.uptime / 3600) + " h"], ["Version", s.version], ["Database", s.database], ["AI", s.ai.enabled ? (s.ai.online ? "online" : "offline") : "disabled"]].map(([l, v]) => stat(l, v))),
       h("p", { class: "muted" }, `${s.platform}. Last backup: ${s.backup_status ? s.backup_status.message : "none yet"}`),
+      h("h2", {}, "Open on your phone"),
+      h("div", { class: "qr-box" },
+        h("img", { class: "qr", src: "/api/admin/qr", alt: "QR code for " + (s.lan_url || location.origin), width: 168, height: 168 }),
+        h("div", { class: "stack", style: "flex:1;min-width:200px" },
+          h("p", {}, "Scan this QR code with a phone on the same Wi-Fi to open CLOUD DRIVE."),
+          h("input", { value: s.lan_url || location.origin, readonly: true, "aria-label": "Server LAN address" }),
+          h("div", { class: "row" }, btn("Copy address", "copy", () => { navigator.clipboard?.writeText(s.lan_url || location.origin); toast("Address copied."); })))),
       h("h2", {}, "Updates"),
       h("div", { class: "row" }, h("span", {}, s.update?.available
         ? `Update available: v${s.update.latest} (installed v${s.version})` + (s.update.expired ? " — grace period expired, update required" : s.update.remaining_seconds != null ? ` — ${fmtLeft(s.update.remaining_seconds)} remaining` : "")
@@ -570,7 +586,7 @@ async function adminPage() {
     load();
   } else if (adminTab === "Links") {
     const r = await api("/api/admin/links");
-    fill(r.items.length ? table(["Owner", "Item", "Protection", "Opens", ""], r.items.map((l) => [l.owner, l.item, (l.protected ? "Password, " : "") + (l.expires ? "until " + when(l.expires) : "no expiry"), l.hits, btn("Revoke", "x", () => run(async () => { await api("/api/links/" + l.id, { method: "DELETE" }); reload(); }))])) : empty("share", "No active links."));
+    fill(r.items.length ? table(["Owner", "Item", "Protection", "Opens", ""], r.items.map((l) => [l.owner, l.item, (l.protected ? "Password, " : "") + (l.expires_in || "no expiry") + (l.max_downloads != null ? `, ${l.remaining_downloads}/${l.max_downloads} left` : ""), l.hits, btn("Revoke", "x", () => run(async () => { await api("/api/links/" + l.id, { method: "DELETE" }); reload(); }))])) : empty("share", "No active links."));
   } else if (adminTab === "Logs") {
     const rows = h("div", {});
     const load = (sec) => run(async () => { const r = await api("/api/admin/logs" + (sec ? "?security=1" : "")); rows.replaceChildren(table(["Time", "Actor", "Event", "Detail", "Address"], r.items.map((a) => [when(a.at), a.actor, a.action, a.detail, a.ip]))); });

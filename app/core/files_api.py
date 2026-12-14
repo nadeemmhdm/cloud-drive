@@ -1,4 +1,4 @@
-import mimetypes, os, re, uuid
+import mimetypes, os, re, tempfile, uuid, zipfile
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
@@ -16,6 +16,17 @@ INLINE = {"image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp", "im
           "audio/aac", "application/pdf", "text/plain"}
 TEXT_EXT = {".txt", ".md", ".csv", ".json", ".log", ".xml", ".yml", ".yaml", ".ini", ".conf", ".py", ".js", ".css",
             ".html", ".sh", ".sql", ".toml"}
+IMAGE_EXT_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
+                  ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif"}
+
+
+def effective_mime(node):
+    ext = os.path.splitext(node.name)[1].lower()
+    if ext in TEXT_EXT:
+        return "text/plain"
+    if node.mime and node.mime != "application/octet-stream":
+        return node.mime
+    return IMAGE_EXT_MIME.get(ext, node.mime or "application/octet-stream")
 
 
 def ancestors(node):
@@ -33,7 +44,12 @@ def perms_for(user, node):
     chain = ancestors(node)
     if any(n.trashed_at for n in chain) or not node.owner.is_active:
         return set()
-    shares = {s.node_id: s.perms for s in Share.objects.filter(user=user, node__in=chain)}
+    shares = {
+        s.node_id: s.perms
+        for s in Share.objects.filter(user=user, node__in=chain).filter(
+            Q(expires__isnull=True) | Q(expires__gt=timezone.now())
+        )
+    }
     for n in chain:
         if n.pk in shares:
             return set(shares[n.pk])
@@ -223,16 +239,88 @@ def finish_upload(request, up, path):
 
 def previewable(node):
     """True when the browser may show this file inline instead of downloading it."""
-    ext = os.path.splitext(node.name)[1].lower()
-    return ("text/plain" if ext in TEXT_EXT else node.mime) in INLINE
+    return effective_mime(node) in INLINE
 
 
-def serve_file(request, node, inline):
+def _safe_zip_part(name):
+    cleaned = name.replace("\\", "/").strip("/")
+    parts = [p for p in cleaned.split("/") if p and p not in (".", "..")]
+    return "_".join(parts) or "item"
+
+
+def zip_folder_response(node, user=None):
+    """Build a ZIP archive of a folder on disk (temp file) and stream it with Content-Length."""
+    from django.utils.http import content_disposition_header
+    tmp = tempfile.TemporaryFile()
+    root_name = _safe_zip_part(node.name)
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        def walk(folder, prefix):
+            kids = folder.children.filter(trashed_at=None).select_related("owner").order_by("-is_dir", "name")
+            if user is not None:
+                kids = [k for k in kids if "download" in perms_for(user, k)]
+            else:
+                kids = list(kids)
+            if not kids:
+                zf.writestr(prefix + "/", b"")
+                return
+            for child in kids:
+                part = _safe_zip_part(child.name)
+                arc = f"{prefix}/{part}"
+                if child.is_dir:
+                    walk(child, arc)
+                else:
+                    p = blob_path(child.blob)
+                    if p.exists():
+                        zf.write(p, arcname=arc)
+        walk(node, root_name)
+    size = tmp.tell()
+    tmp.seek(0)
+    r = FileResponse(tmp, content_type="application/zip")
+    r["Content-Length"] = size
+    r["Content-Disposition"] = content_disposition_header(True, f"{root_name}.zip") or f'attachment; filename="{root_name}.zip"'
+    r["Cache-Control"] = "private, no-cache"
+    return r
+
+
+def serve_thumbnail(node):
+    """Return a cached resized JPEG thumbnail when Pillow is installed, otherwise None."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+    if not node.sha256:
+        return None
+    cache = settings.DATA_DIR / "tmp" / f"thumb-{node.sha256}.jpg"
+    if not cache.exists():
+        src = blob_path(node.blob)
+        if not src.exists():
+            return None
+        try:
+            with Image.open(src) as img:
+                img = ImageOps.exif_transpose(img)
+                img.thumbnail((360, 360))
+                if img.mode not in ("RGB", "L"):
+                    img = img.convert("RGB")
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                img.save(cache, format="JPEG", quality=82, optimize=True)
+        except Exception:
+            return None
+    r = FileResponse(open(cache, "rb"), content_type="image/jpeg")
+    r["Content-Length"] = cache.stat().st_size
+    r["Cache-Control"] = "private, max-age=3600"
+    r["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self'"
+    return r
+
+
+def serve_file(request, node, inline, thumb=False):
     path = blob_path(node.blob)
     if not path.exists():
         raise ApiError("File content is missing.", 404)
-    ext = os.path.splitext(node.name)[1].lower()
-    mime = "text/plain" if ext in TEXT_EXT else node.mime
+    mime = effective_mime(node)
+    if thumb and mime.startswith("image/") and mime in INLINE:
+        tr = serve_thumbnail(node)
+        if tr is not None:
+            return tr
     inline = inline and mime in INLINE
     ctype = (mime + "; charset=utf-8" if mime == "text/plain" else mime) if inline else "application/octet-stream"
     size = path.stat().st_size
@@ -264,7 +352,7 @@ def serve_file(request, node, inline):
     from django.utils.http import content_disposition_header
     r["Content-Disposition"] = content_disposition_header(not inline, node.name) or ("inline" if inline else "attachment")
     r["Accept-Ranges"] = "bytes"
-    r["Cache-Control"] = "private, no-cache"
+    r["Cache-Control"] = "private, max-age=3600" if thumb and inline else "private, no-cache"
     if mime != "application/pdf":
         r["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'"
     return r
@@ -273,14 +361,17 @@ def serve_file(request, node, inline):
 @api("GET")
 def content(request, node_id):
     inline = request.GET.get("inline") == "1"
+    thumb = request.GET.get("thumb") == "1"
     node = get_node(request.user, node_id, "view" if inline else "download")
     if node.is_dir:
-        raise ApiError("Folders cannot be downloaded directly.")
+        if inline:
+            raise ApiError("Folders cannot be previewed.")
+        audit(request, "folder.download", node.name)
+        return zip_folder_response(node, request.user)
     if inline and "download" not in perms_for(request.user, node):
-        ext = os.path.splitext(node.name)[1].lower()
-        if ("text/plain" if ext in TEXT_EXT else node.mime) not in INLINE:
+        if effective_mime(node) not in INLINE:
             raise ApiError("This file cannot be previewed.", 403)
-    return serve_file(request, node, inline)
+    return serve_file(request, node, inline, thumb=thumb)
 
 
 @api("PUT")

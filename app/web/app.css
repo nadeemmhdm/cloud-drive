@@ -103,3 +103,6 @@ button:active,.btn:active{transform:scale(.97);box-shadow:none}
 .update-text{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px}
 .nav-badge{margin-left:auto;font-size:.68rem;font-weight:800;letter-spacing:.04em;padding:2px 7px;border-radius:99px;background:var(--danger);color:#fff}
 pre.cmd{font-family:ui-monospace,Consolas,monospace;font-size:.9rem;padding:10px 14px;border-radius:12px;background:var(--glass);border:1px solid var(--edge);overflow-x:auto;user-select:all}
+/* qr code card */
+.qr-box{display:flex;gap:18px;align-items:center;flex-wrap:wrap;padding:14px;border:1px solid var(--edge);border-radius:16px;background:var(--glass)}
+img.qr{border-radius:12px;background:#fff;padding:6px;border:1px solid var(--edge);flex:none}

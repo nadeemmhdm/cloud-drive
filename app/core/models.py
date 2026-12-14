@@ -60,6 +60,7 @@ class Share(models.Model):
     node = models.ForeignKey(Node, models.CASCADE, related_name="shares")
     user = models.ForeignKey(User, models.CASCADE, related_name="shared_with_me")
     perms = models.JSONField(default=list)
+    expires = models.DateTimeField(null=True, blank=True)
     created = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -72,6 +73,7 @@ class Link(models.Model):
     password_hash = models.CharField(max_length=200, blank=True)
     allow_download = models.BooleanField(default=True)
     expires = models.DateTimeField(null=True)
+    max_downloads = models.IntegerField(null=True, blank=True)
     revoked = models.BooleanField(default=False)
     hits = models.IntegerField(default=0)
     created = models.DateTimeField(auto_now_add=True)

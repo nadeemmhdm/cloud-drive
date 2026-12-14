@@ -44,7 +44,7 @@ urlpatterns = [
     path("api/attachments/<int:message_id>", tk.attachment),
     path("api/admin/stats", adm.stats), path("api/admin/users", adm.users), path("api/admin/users/<int:user_id>", adm.user),
     path("api/admin/links", adm.links), path("api/admin/logs", adm.logs), path("api/admin/backups", adm.backups),
-    path("api/admin/update-check", adm.update_check), path("api/admin/settings", adm.settings_view),
+    path("api/admin/update-check", adm.update_check), path("api/admin/qr", adm.qr_code), path("api/admin/settings", adm.settings_view),
     path("api/admin/articles/<int:article_id>", adm.article),
     path("<str:name>", asset),
 ]

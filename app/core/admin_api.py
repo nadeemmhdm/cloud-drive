@@ -1,9 +1,11 @@
-import os, platform, secrets, shutil, time
+import os, platform, secrets, shutil, socket, time
 from datetime import timedelta
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Sum
+from django.http import HttpResponse
 from django.utils import timezone
-from . import ai, backup, maintenance
+from . import ai, backup, maintenance, qr
 from .auth_api import new_user, revoke_sessions
 from .models import GB, MAX_QUOTA, Article, Audit, Link, Node, Upload, User
 from .share_api import link_data
@@ -19,6 +21,23 @@ def meminfo():
         return {"total": m["MemTotal"], "available": m["MemAvailable"]}
     except (OSError, KeyError, ValueError):
         return None  # shown as "unavailable"; never estimated
+
+
+def lan_url(request=None):
+    port = int(settings.CD.get("port", 8080))
+    scheme = "https" if settings.CD.get("https") else "http"
+    ip = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+    except OSError:
+        pass
+    if ip and not ip.startswith("127."):
+        return f"{scheme}://{ip}:{port}"
+    if request is not None:
+        return request.build_absolute_uri("/")
+    return f"{scheme}://{settings.CD.get('hostname', 'localhost')}:{port}"
 
 
 @api("GET", admin=True)
@@ -37,7 +56,20 @@ def stats(request):
             "cpu_count": os.cpu_count(), "load": os.getloadavg()[0] if hasattr(os, "getloadavg") else None,
             "memory": meminfo(), "platform": f"{platform.system()} {platform.machine()}",
             "uptime": int(time.time() - STARTED), "version": maintenance.version(), "database": "SQLite (ok)",
+            "lan_url": lan_url(request),
             "ai": ai.status(), "backup_status": get_setting("backup_status"), "update": maintenance.update_state()}
+
+
+@api("GET", admin=True)
+def qr_code(request):
+    target = lan_url(request)
+    try:
+        data = qr.svg(target, box=5)
+    except ValueError as e:
+        raise ApiError(str(e), 400)
+    r = HttpResponse(data, content_type="image/svg+xml; charset=utf-8")
+    r["Cache-Control"] = "private, max-age=300"
+    return r
 
 
 def user_data(u):

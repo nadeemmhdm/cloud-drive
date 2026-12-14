@@ -431,3 +431,62 @@ class UpdateTests(Base):
         self.assertFalse(maintenance.update_state()["available"])
         self.assertFalse(maintenance.update_state()["expired"])
         self.assertEqual(self.alice.get("/api/files").status_code, 200)
+
+
+class NewFeaturesTests(Base):
+    def test_folder_download_as_zip(self):
+        import io, zipfile
+        folder = self.folder(self.alice, "Vacation")
+        sub = self.folder(self.alice, "Day1", parent=folder["id"])
+        self.upload(self.alice, "notes.txt", b"hello zip", parent=folder["id"])
+        self.upload(self.alice, "photo.txt", b"sunset", parent=sub["id"])
+        r = self.alice.get(f"/api/files/{folder['id']}/content")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r["Content-Type"], "application/zip")
+        data = b"".join(r.streaming_content) if r.streaming else r.content
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = set(zf.namelist())
+            self.assertIn("Vacation/notes.txt", names)
+            self.assertIn("Vacation/Day1/photo.txt", names)
+            self.assertEqual(zf.read("Vacation/notes.txt"), b"hello zip")
+            self.assertEqual(zf.read("Vacation/Day1/photo.txt"), b"sunset")
+
+    def test_share_time_limit_expires_access(self):
+        from .models import Share
+        item = self.upload(self.alice, "secret.txt", b"top-secret")
+        res = self.post(self.alice, f"/api/files/{item['id']}/shares",
+                        {"username": "bob", "perms": ["view", "download"], "days": 7})
+        self.assertIsNotNone(res["users"][0]["expires"])
+        self.assertIn("expires in", res["users"][0]["expires_in"])
+        self.assertEqual(self.read(self.bob, item), b"top-secret")
+        Share.objects.filter(node_id=item["id"]).update(expires=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.bob.get(f"/api/files/{item['id']}/content").status_code, 404)
+
+    def test_link_download_limit_and_expiry_text(self):
+        item = self.upload(self.alice, "once.txt", b"limited-data")
+        url = self.post(self.alice, f"/api/files/{item['id']}/link",
+                        {"days": 2, "download": True, "max_downloads": 2})["url"]
+        token = url.rsplit("/", 1)[-1]
+        page = Client().get(f"/s/{token}")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "expires in 2 days")
+        self.assertContains(page, "2 downloads left")
+        self.assertEqual(Client().get(f"/s/{token}?get=1").status_code, 200)
+        self.assertEqual(Client().get(f"/s/{token}?get=1").status_code, 200)
+        self.assertEqual(Client().get(f"/s/{token}?get=1").status_code, 404)
+        self.assertEqual(Client().get(f"/s/{token}").status_code, 404)
+
+    def test_admin_qr_endpoint_returns_svg(self):
+        r = self.admin.get("/api/admin/qr")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("image/svg+xml", r["Content-Type"])
+        self.assertIn(b"<svg", r.content)
+        self.assertEqual(self.alice.get("/api/admin/qr").status_code, 403)
+        s = self.admin.get("/api/admin/stats").json()
+        self.assertTrue(s["lan_url"].startswith("http"))
+
+    def test_image_thumbnail_headers(self):
+        item = self.upload(self.alice, "pic.png", b"\x89PNG\r\n\x1a\nfake")
+        r = self.alice.get(f"/api/files/{item['id']}/content?inline=1&thumb=1")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("max-age=3600", r["Cache-Control"])
