@@ -1,6 +1,6 @@
 # Roadmap and known limits
 
-Not in 1.0.0:
+Not in 1.1.1:
 - PostgreSQL support
 - Native Windows Service (a scheduled task is used)
 - Automatic HTTPS certificates

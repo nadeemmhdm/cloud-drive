@@ -133,8 +133,18 @@ function toggleTheme() {
   try { localStorage.theme = t; } catch { /* ignore */ }
 }
 
+let _firstBoot = true;
 async function boot() {
-  try { S.boot = await api("/api/bootstrap"); } catch (e) { $("#root").replaceChildren(h("main", { class: "center" }, h("section", { class: "glass card" }, h("h1", {}, "Cannot reach the server"), h("p", { class: "muted" }, e.message), btn("Retry", "restore", boot, "btn primary")))); return; }
+  const minSplash = _firstBoot ? new Promise((r) => setTimeout(r, 2500)) : null;
+  _firstBoot = false;
+  let bootData;
+  try { bootData = await api("/api/bootstrap"); } catch (e) {
+    if (minSplash) await minSplash;
+    $("#root").replaceChildren(h("main", { class: "center" }, h("section", { class: "glass card" }, h("h1", {}, "Cannot reach the server"), h("p", { class: "muted" }, e.message), btn("Retry", "restore", boot, "btn primary"))));
+    return;
+  }
+  if (minSplash) await minSplash;
+  S.boot = bootData;
   S.user = S.boot.user;
   document.title = S.boot.server_name;
   if (S.boot.update?.expired) return updateRequiredPage(S.boot.update);
@@ -235,7 +245,7 @@ function updateSideStorage(el) {
   box.replaceChildren(
     h("div", { class: "row" }, h("span", { class: "muted" }, "Storage"), h("span", { class: "muted" }, `${fmt(S.user.used)} / ${fmt(S.user.quota)}`)),
     meter(S.user.used, S.user.quota),
-    h("a", { href: "#storage" }, "Manage storage"));
+    h("div", { class: "row" }, h("a", { href: "#storage" }, "Manage storage"), S.boot?.update?.current && h("span", { class: "muted", style: "font-size:.76rem" }, `v${S.boot.update.current}`)));
 }
 function shell() {
   const hasUpdate = Boolean(S.boot.update?.available);

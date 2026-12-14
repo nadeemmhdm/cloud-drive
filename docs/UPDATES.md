@@ -19,7 +19,7 @@ When a newer version is found:
 Automatic daily install is enabled by default on Linux (`sudo clouddrive config auto_update false` to disable).
 To disable the 24-hour enforcement timer: `sudo clouddrive config enforce_update_grace false`.
 
-Manual package: `sudo clouddrive update --from clouddrive-1.0.1.tar.gz --sha256 <hash>`
+Manual package: `sudo clouddrive update --from clouddrive-1.1.1.tar.gz --sha256 <hash>`
 
 ## Publishing a release (maintainers)
 1. Create a signing key once and commit `release/allowed_signers` (see `scripts/release.sh`). Never commit the private key.

@@ -13,7 +13,7 @@ sudo bash install.sh --port 8080 --data-dir /mnt/disk/clouddrive --backup-dir /m
 Data and backup folders must be empty or previously created by CLOUD DRIVE. The default port is 80 when free, else 8080.
 Running the installer again repairs services and permissions without touching data or configuration.
 
-Pin what you download with `CLOUDDRIVE_REF=v1.0.0` and `CLOUDDRIVE_SHA256=<hash>`.
+Pin what you download with `CLOUDDRIVE_REF=v1.1.1` and `CLOUDDRIVE_SHA256=<hash>`.
 
 ## Locations
 | | Linux | macOS | Windows |
