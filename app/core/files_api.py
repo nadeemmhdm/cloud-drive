@@ -120,6 +120,36 @@ def unique_name(owner, parent, name):
     return f"{stem} ({i}){ext}"
 
 
+def smart_children(folder):
+    """Return (items, virtual_ids) for a folder.
+    For a root smart category folder (Images, Photos, Videos, Music, Voice, Documents),
+    also includes matching non-trashed files owned by folder.owner across all other folders
+    without duplicating storage.
+    """
+    direct = list(folder.children.filter(trashed_at=None).select_related("owner").order_by("-is_dir", "name"))
+    if folder.parent_id is not None or folder.name.lower() not in SMART_FOLDER_CATEGORIES:
+        return direct, set()
+    wanted = SMART_FOLDER_CATEGORIES[folder.name.lower()]
+    seen_ids = {n.pk for n in direct}
+    extra = []
+    extra_ids = set()
+    for n in Node.objects.filter(owner=folder.owner, is_dir=False, trashed_at=None).select_related("owner", "parent").order_by("-modified")[:500]:
+        if n.pk in seen_ids:
+            continue
+        if auto_category(n.name, n.mime) in wanted:
+            extra.append(n)
+            extra_ids.add(n.pk)
+    return direct + extra, extra_ids
+
+
+def is_in_smart_folder(folder, node):
+    """True when `node` belongs to `folder`'s virtual smart category view."""
+    if not folder.is_dir or node.is_dir or folder.parent_id is not None:
+        return False
+    cats = SMART_FOLDER_CATEGORIES.get(folder.name.lower())
+    return bool(cats and node.owner_id == folder.owner_id and auto_category(node.name, node.mime) in cats)
+
+
 def serialize(n, user, perms=None, virtual=False, source_folder=None):
     perms = perms if perms is not None else perms_for(user, n)
     cat = "folder" if n.is_dir else auto_category(n.name, n.mime)
@@ -176,16 +206,18 @@ def listing(request):
                     crumbs.append({"id": str(n.pk), "name": n.name})
             direct = [n for n in Node.objects.filter(parent=folder, trashed_at=None).select_related("owner")
                       if "view" in perms_for(u, n)]
-            if folder.owner_id == u.pk and folder.parent_id is None and folder.name.lower() in SMART_FOLDER_CATEGORIES:
+            if folder.parent_id is None and folder.name.lower() in SMART_FOLDER_CATEGORIES:
                 # Virtual single-storage auto-sort: show files directly inside this folder PLUS matching files from all other folders.
                 smart_cats = SMART_FOLDER_CATEGORIES[folder.name.lower()]
-                seen_ids = {n.pk for n in direct}
-                out = [serialize(n, u) for n in direct]
-                for n in mine.filter(is_dir=False).order_by("-modified")[:500]:
-                    if n.pk in seen_ids:
-                        continue
-                    if auto_category(n.name, n.mime) in smart_cats:
-                        out.append(serialize(n, u, virtual=True, source_folder=_folder_path(n)))
+                folder_perms = perms_for(u, folder)
+                combined, virtual_ids = smart_children(folder)
+                out = []
+                for n in combined:
+                    if n.pk in virtual_ids:
+                        if "view" in folder_perms:
+                            out.append(serialize(n, u, perms=folder_perms, virtual=True, source_folder=_folder_path(n)))
+                    elif "view" in perms_for(u, n):
+                        out.append(serialize(n, u))
                 items = []
             else:
                 items = direct
@@ -327,19 +359,21 @@ def _safe_zip_part(name):
     return "_".join(parts) or "item"
 
 
-def zip_folder_response(node, user=None):
+def zip_folder_response(node, user=None, include_smart=False):
     """Build a ZIP archive of a folder on disk (temp file) and stream it with Content-Length."""
     from django.utils.http import content_disposition_header
     tmp = tempfile.TemporaryFile()
     root_name = _safe_zip_part(node.name)
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        added_ids = set()
+
         def walk(folder, prefix):
             kids = folder.children.filter(trashed_at=None).select_related("owner").order_by("-is_dir", "name")
             if user is not None:
                 kids = [k for k in kids if "download" in perms_for(user, k)]
             else:
                 kids = list(kids)
-            if not kids:
+            if not kids and not (include_smart and folder.pk == node.pk):
                 zf.writestr(prefix + "/", b"")
                 return
             for child in kids:
@@ -351,7 +385,14 @@ def zip_folder_response(node, user=None):
                     p = blob_path(child.blob)
                     if p.exists():
                         zf.write(p, arcname=arc)
+                        added_ids.add(child.pk)
         walk(node, root_name)
+        if include_smart and node.parent_id is None and node.name.lower() in SMART_FOLDER_CATEGORIES:
+            _, extra_ids = smart_children(node)
+            for child in Node.objects.filter(pk__in=extra_ids - added_ids):
+                p = blob_path(child.blob)
+                if p.exists():
+                    zf.write(p, arcname=f"{root_name}/{_safe_zip_part(child.name)}")
     size = tmp.tell()
     tmp.seek(0)
     r = FileResponse(tmp, content_type="application/zip")
@@ -446,7 +487,7 @@ def content(request, node_id):
         if inline:
             raise ApiError("Folders cannot be previewed.")
         audit(request, "folder.download", node.name)
-        return zip_folder_response(node, request.user)
+        return zip_folder_response(node, request.user, include_smart=True)
     if inline and "download" not in perms_for(request.user, node):
         if effective_mime(node) not in INLINE:
             raise ApiError("This file cannot be previewed.", 403)

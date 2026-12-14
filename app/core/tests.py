@@ -581,3 +581,16 @@ class NewFeaturesTests(Base):
             res = self.post(self.admin, "/api/admin/ai/test", {"ai_provider": "ollama"})
         self.assertTrue(res["online"])
         self.assertIn("connected", res["reply"])
+
+    def test_shared_smart_folder_link_includes_auto_sorted_files(self):
+        root = self.alice.get("/api/files?view=drive").json()["items"]
+        docs = next(i for i in root if i["dir"] and i["name"] == "Documents")
+        pdf = self.upload(self.alice, "report.pdf", b"%PDF-1.4 sample")
+        url = self.post(self.alice, f"/api/files/{docs['id']}/link", {"days": 7, "download": True})["url"]
+        token = url.rsplit("/", 1)[-1]
+        page = Client().get(f"/s/{token}")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "report.pdf")
+        dl = Client().get(f"/s/{token}/{pdf['id']}?get=1")
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(b"".join(dl.streaming_content) if dl.streaming else dl.content, b"%PDF-1.4 sample")

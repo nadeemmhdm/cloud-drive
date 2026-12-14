@@ -7,7 +7,7 @@ from django.http import Http404
 from django.shortcuts import render
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_protect
-from .files_api import ALL_PERMS, ancestors, get_node, previewable, serve_file, zip_folder_response
+from .files_api import ALL_PERMS, ancestors, effective_mime, get_node, is_in_smart_folder, previewable, serve_file, smart_children, zip_folder_response
 from .models import Link, Node, Share, User
 from .util import ApiError, api, audit, body, throttle
 
@@ -152,12 +152,12 @@ def public_link(request, token, node_id=None):
     node = link.node
     if node_id:
         node = Node.objects.filter(pk=node_id, trashed_at=None).first()
-        if not node or link.node not in ancestors(node):
+        if not node or (link.node not in ancestors(node) and not is_in_smart_folder(link.node, node)):
             raise Http404
     if node.is_dir and "get" in request.GET:
         if not link.allow_download or not _consume_link_hit(link):
             raise Http404
-        return zip_folder_response(node)
+        return zip_folder_response(node, include_smart=True)
     if not node.is_dir and (node_id or "get" in request.GET or "view" in request.GET):
         inline = "view" in request.GET
         thumb = request.GET.get("thumb") == "1"
@@ -169,8 +169,7 @@ def public_link(request, token, node_id=None):
             if not _consume_link_hit(link):
                 raise Http404
         return serve_file(request, node, inline, thumb=thumb)
-    from .files_api import effective_mime
-    raw_items = list(node.children.filter(trashed_at=None).order_by("-is_dir", "name")) if node.is_dir else [node]
+    raw_items = smart_children(node)[0] if node.is_dir else [node]
     items = []
     for it in raw_items:
         mime = "folder" if it.is_dir else effective_mime(it)
