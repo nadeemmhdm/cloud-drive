@@ -329,24 +329,63 @@ WantedBy=multi-user.target
             "[Unit]\nDescription=Daily CLOUD DRIVE update check\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=2h\n"
             "Persistent=true\n[Install]\nWantedBy=timers.target\n")
         sh("systemctl", "daemon-reload")
-        sh("systemctl", "enable", SERVICE, f"{SERVICE}-update.timer", quiet=True)
-        sh("systemctl", "start", f"{SERVICE}-update.timer")
+        sh("systemctl", "enable", SERVICE, f"{SERVICE}-update.timer")
+        sh("systemctl", "start", f"{SERVICE}-update.timer", check=False)
     elif MAC:
         import plistlib
-        with open(f"/Library/LaunchDaemons/{LABEL}.plist", "wb") as f:
+        plist_path = Path(f"/Library/LaunchDaemons/{LABEL}.plist")
+        with open(plist_path, "wb") as f:
             plistlib.dump({"Label": LABEL, "ProgramArguments": [py, str(launcher)], "UserName": mac_user(p),
+                           "WorkingDirectory": str(p["app"]),
                            "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 5,
                            "StandardOutPath": str(p["logs"] / "clouddrive.log"),
                            "StandardErrorPath": str(p["logs"] / "clouddrive.log")}, f)
-    else:  # Windows: boot-time scheduled task under the restricted LOCAL SERVICE account
-        ps = (f"$a=New-ScheduledTaskAction -Execute '{py}' -Argument '\"{launcher}\"';"
-              "$t=New-ScheduledTaskTrigger -AtStartup;"
-              "$u=New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\LOCAL SERVICE' -LogonType ServiceAccount;"
-              "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) "
-              "-ExecutionTimeLimit 0 -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries "
-              "-DontStopIfGoingOnBatteries;"
-              f"Register-ScheduledTask -TaskName '{SERVICE}' -Action $a -Trigger $t -Principal $u -Settings $s -Force")
-        sh("powershell", "-NoProfile", "-Command", ps, quiet=True)
+        os.chmod(plist_path, 0o644)
+        sh("chown", "root:wheel", plist_path, check=False)
+        sh("launchctl", "enable", f"system/{LABEL}", check=False)
+        sh("launchctl", "bootstrap", "system", str(plist_path), check=False)
+    else:  # Windows: auto-start at boot AND on logon (handles Fast Startup / Hibernate reliably)
+        work = str(p["app"]).replace("'", "''")
+        exe = str(py).replace("'", "''")
+        arg = f'"{launcher}"'.replace("'", "''")
+        ps = (
+            f"$a=New-ScheduledTaskAction -Execute '{exe}' -Argument '{arg}' -WorkingDirectory '{work}';"
+            "$t1=New-ScheduledTaskTrigger -AtStartup;"
+            "$t2=New-ScheduledTaskTrigger -AtLogOn;"
+            "$u=New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\LOCAL SERVICE' -LogonType ServiceAccount -RunLevel Highest;"
+            "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) "
+            "-ExecutionTimeLimit 0 -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries "
+            "-DontStopIfGoingOnBatteries;"
+            f"Register-ScheduledTask -TaskName '{SERVICE}' -Action $a -Trigger @($t1,$t2) -Principal $u -Settings $s -Force | Out-Null;"
+            f"Enable-ScheduledTask -TaskName '{SERVICE}' | Out-Null"
+        )
+        r = sh("powershell", "-NoProfile", "-Command", ps, check=False)
+        if r.returncode:
+            # Fallback to classic SYSTEM scheduled task if LOCAL SERVICE principal fails on restricted Windows editions
+            fb = (
+                f"$a=New-ScheduledTaskAction -Execute '{exe}' -Argument '{arg}' -WorkingDirectory '{work}';"
+                "$t1=New-ScheduledTaskTrigger -AtStartup;"
+                "$t2=New-ScheduledTaskTrigger -AtLogOn;"
+                "$u=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest;"
+                "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) "
+                "-ExecutionTimeLimit 0 -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries "
+                "-DontStopIfGoingOnBatteries;"
+                f"Register-ScheduledTask -TaskName '{SERVICE}' -Action $a -Trigger @($t1,$t2) -Principal $u -Settings $s -Force | Out-Null;"
+                f"Enable-ScheduledTask -TaskName '{SERVICE}' | Out-Null"
+            )
+            sh("powershell", "-NoProfile", "-Command", fb)
+        # Also create an all-users Startup VBS launcher so portable/fast-startup boots always start silently
+        startup_dir = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs\StartUp"
+        if startup_dir.exists():
+            vbs = (
+                'Set sh = CreateObject("WScript.Shell")\n'
+                f'sh.CurrentDirectory = "{p["app"]}"\n'
+                f'sh.Run """{py}"" ""{launcher}""", 0, False\n'
+            )
+            try:
+                (startup_dir / "clouddrive-autostart.vbs").write_text(vbs, encoding="utf-8")
+            except OSError:
+                pass
 
 
 def own(p):
@@ -942,9 +981,12 @@ def cmd_uninstall(a):
                     f.unlink()
             sh("systemctl", "daemon-reload", check=False)
         elif MAC:
+            sh("launchctl", "bootout", f"system/{LABEL}", check=False, quiet=True)
             Path(f"/Library/LaunchDaemons/{LABEL}.plist").unlink(missing_ok=True)
         else:
             sh("schtasks", "/Delete", "/TN", SERVICE, "/F", check=False, quiet=True)
+            startup_dir = Path(os.environ.get("ProgramData", r"C:\ProgramData")) / r"Microsoft\Windows\Start Menu\Programs\StartUp"
+            (startup_dir / "clouddrive-autostart.vbs").unlink(missing_ok=True)
         firewall(p, port, remove=True)
         Path("/usr/local/bin/clouddrive").unlink(missing_ok=True) if not WINDOWS else None
     shutil.rmtree(p["app"], ignore_errors=True)

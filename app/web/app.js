@@ -874,9 +874,46 @@ async function adminPage() {
       h("p", { class: "muted" }, "Restore on the server with: sudo clouddrive restore FILE. Copy backups to another disk to survive a disk failure."));
   } else {
     const s = await api("/api/admin/settings");
-    fill(form([field("Server name", "server_name", { value: s.server_name }), field("Default quota (GB)", "default_quota_gb", { type: "number", min: 0.1, max: 60, step: 0.1, value: s.default_quota_gb }), field("Largest single file (MB, 0 = no limit)", "max_file_mb", { type: "number", min: 0, step: 1, value: s.max_file_mb }), check("Allow sign-up", "signup", s.signup), check("Enable AI support assistant", "ai_enabled", s.ai_enabled)], "Save settings",
+    const provDefaults = { auto: "", ollama: "http://127.0.0.1:11434", lmstudio: "http://127.0.0.1:1234", llamacpp: "http://127.0.0.1:8081", custom: "" };
+    const aiOut = h("div", { class: "stack" });
+    const urlInput = h("input", { name: "ai_url", value: s.ai_url || "", placeholder: "http://127.0.0.1:11434 (blank = auto-detect)" });
+    const modelInput = h("input", { name: "ai_model", value: s.ai_model || "", placeholder: "Leave blank to use first loaded model" });
+    const provSelect = h("select", { name: "ai_provider", onchange: () => { if (!urlInput.value && provDefaults[provSelect.value]) urlInput.value = provDefaults[provSelect.value]; } },
+      s.ai.providers.map((p) => h("option", { value: p.id }, p.default_url ? `${p.label} (${p.default_url})` : p.label)));
+    provSelect.value = s.ai_provider || "auto";
+    const pickModel = (m) => { modelInput.value = m; toast(`Selected model: ${m}. Click Save settings to apply.`); };
+    const modelsList = s.ai.models || [];
+    const ggufList = s.ai.gguf_models || [];
+    fill(
+      form([
+        field("Server name", "server_name", { value: s.server_name }),
+        field("Default quota (GB)", "default_quota_gb", { type: "number", min: 0.1, max: 60, step: 0.1, value: s.default_quota_gb }),
+        field("Largest single file (MB, 0 = no limit)", "max_file_mb", { type: "number", min: 0, step: 1, value: s.max_file_mb }),
+        check("Allow sign-up", "signup", s.signup),
+        h("h2", {}, "Local AI Support Assistant"),
+        check("Enable AI support assistant", "ai_enabled", s.ai_enabled),
+        check("Answer any user question (even without a matching help article)", "ai_any_question", s.ai_any_question),
+        h("label", {}, "AI backend (Ollama, LM Studio, llama.cpp, or custom)", provSelect),
+        h("label", {}, "Backend URL (optional)", urlInput),
+        h("label", {}, "Model name (optional)", modelInput),
+      ], "Save settings",
       async (d) => { const saved = await api("/api/admin/settings", { method: "POST", json: d }); S.user.max_file = (Number(saved.max_file_mb) || 0) * 1048576; toast("Settings saved."); reload(); }),
-      h("p", { class: "muted" }, `AI model server: ${s.ai.enabled ? (s.ai.online ? "online" : "offline (documentation search is used instead)") : "disabled"}. Restart it on the server with: sudo clouddrive ai restart`),
+      h("div", { class: "row" },
+        h("span", { class: "badge" }, s.ai.enabled ? (s.ai.online ? `Online (${s.ai.active_provider}: ${s.ai.url})` : "Offline (using help docs)") : "Disabled"),
+        btn("Test AI connection", "restore", () => run(async () => {
+          aiOut.replaceChildren(h("p", { class: "muted" }, "Checking Ollama, LM Studio, llama.cpp..."));
+          const res = await api("/api/admin/ai/test", { method: "POST", json: { ai_provider: provSelect.value, ai_url: urlInput.value, ai_model: modelInput.value } });
+          aiOut.replaceChildren(
+            res.online
+              ? h("div", { class: "msg ai" }, `Connected to ${res.provider} at ${res.url}.` + (res.reply ? `\n\nModel reply: ${res.reply}` : "") + (res.error ? `\n\nWarning: ${res.error}` : ""))
+              : h("p", { class: "error" }, res.error || "Could not connect."),
+            res.models?.length ? h("div", { class: "row" }, h("span", { class: "muted" }, "Loaded models:"), res.models.map((m) => btn(m, null, () => pickModel(m), "mini"))) : null);
+        }))),
+      aiOut,
+      modelsList.length > 0 && h("div", { class: "row" }, h("span", { class: "muted" }, "Detected server models:"), modelsList.map((m) => btn(m, null, () => pickModel(m), "mini"))),
+      ggufList.length > 0 && h("div", { class: "stack" }, h("h2", {}, "Installed local GGUF models"),
+        h("ul", { class: "plain" }, ggufList.slice(0, 12).map((g) => h("li", { class: "row" }, h("span", { class: "muted" }, `${g.name} (${fmt(g.size)})`), btn("Use name", null, () => pickModel(g.name), "mini"))))),
+      h("p", { class: "muted" }, "Supports Ollama (port 11434), LM Studio (port 1234), llama.cpp (port 8081), or any OpenAI-compatible local server."),
       h("h2", {}, "Knowledge articles"), s.articles.length ? table(["Article", "Status", ""], s.articles.map((a) => [h("div", {}, h("b", {}, a.title), h("div", { class: "muted" }, a.body)), a.approved ? "Approved" : "Awaiting review",
         h("div", { class: "row" }, !a.approved && btn("Approve", "shield", () => run(async () => { await api("/api/admin/articles/" + a.id, { method: "POST", json: {} }); reload(); })), btn("Delete", "trash", () => run(async () => { await api("/api/admin/articles/" + a.id, { method: "DELETE" }); reload(); })))])) : h("p", { class: "muted" }, "None proposed."));
   }

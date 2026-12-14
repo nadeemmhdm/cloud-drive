@@ -547,3 +547,37 @@ class NewFeaturesTests(Base):
         # Category filter chip also returns the same file
         filtered = self.alice.get("/api/files?view=drive&category=image").json()["items"]
         self.assertEqual([i["id"] for i in filtered], [img["id"]])
+
+    def test_custom_animated_404_page(self):
+        r = Client().get("/does-not-exist")
+        self.assertEqual(r.status_code, 404)
+        self.assertContains(r, "ui-tv-wrapper", status_code=404)
+        self.assertContains(r, "NOT FOUND", status_code=404)
+
+    def test_admin_ai_settings_and_any_question_reply(self):
+        from unittest.mock import patch
+        from . import ai
+        from .models import Message, Ticket
+        s = self.post(self.admin, "/api/admin/settings", {
+            "ai_enabled": True,
+            "ai_provider": "ollama",
+            "ai_url": "http://127.0.0.1:11434",
+            "ai_model": "llama3.2",
+            "ai_any_question": True,
+        })
+        self.assertEqual(s["ai_provider"], "ollama")
+        self.assertEqual(s["ai_model"], "llama3.2")
+        self.assertTrue(s["ai_any_question"])
+        t = Ticket.objects.create(user=self.alice.get("/api/auth/profile").wsgi_request.user,
+                                  category="Other", subject="zzz qqq", status="open")
+        Message.objects.create(ticket=t, author="user", body="Tell me a joke about clouds.")
+        with patch.object(ai, "resolve_backend", return_value=("ollama", "http://127.0.0.1:11434", True, ["llama3.2"])), \
+             patch.object(ai, "chat", return_value="Clouds never forget where they parked."):
+            text, confident = ai.reply(t)
+        self.assertTrue(confident)
+        self.assertIn("Clouds never forget", text)
+        with patch.object(ai, "resolve_backend", return_value=("ollama", "http://127.0.0.1:11434", True, ["llama3.2"])), \
+             patch.object(ai, "chat", return_value="CLOUD DRIVE AI is connected."):
+            res = self.post(self.admin, "/api/admin/ai/test", {"ai_provider": "ollama"})
+        self.assertTrue(res["online"])
+        self.assertIn("connected", res["reply"])

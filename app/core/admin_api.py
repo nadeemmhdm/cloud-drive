@@ -193,15 +193,59 @@ def settings_view(request):
             if 0 < mb < 1:
                 raise ApiError("Largest file must be at least 1 MB, or 0 for no limit.")
             set_setting("max_file_mb", int(mb))
-        for key in ("signup", "ai_enabled"):
+        for key in ("signup", "ai_enabled", "ai_any_question"):
             if key in data:
                 set_setting(key, bool(data[key]))
+        if "ai_provider" in data:
+            prov = str(data["ai_provider"]).strip().lower()
+            if prov not in ai.PROVIDERS:
+                raise ApiError("Unknown AI provider.")
+            set_setting("ai_provider", prov)
+        if "ai_url" in data:
+            raw_url = str(data["ai_url"] or "").strip()
+            if raw_url and not ai.valid_url(raw_url):
+                raise ApiError("AI URL must start with http:// or https://")
+            set_setting("ai_url", raw_url)
+        if "ai_model" in data:
+            set_setting("ai_model", str(data["ai_model"] or "").strip()[:200])
         audit(request, "admin.settings", ", ".join(data)[:200], security=True)
+    cfg = ai.config()
     return {"server_name": get_setting("server_name", "CLOUD DRIVE"), "default_quota_gb": get_setting("default_quota", GB) / GB,
             "max_file_mb": get_setting("max_file_mb", DEFAULT_MAX_FILE_MB),
-            "signup": get_setting("signup", True), "ai_enabled": get_setting("ai_enabled", False), "ai": ai.status(),
+            "signup": get_setting("signup", True), "ai_enabled": cfg["enabled"],
+            "ai_provider": cfg["provider"], "ai_url": get_setting("ai_url", ""), "ai_model": cfg["model"],
+            "ai_any_question": cfg["any_question"],
+            "ai": ai.status(include_gguf=True),
             "articles": [{"id": a.pk, "title": a.title, "body": a.body, "approved": a.approved}
                          for a in Article.objects.order_by("approved", "-created")[:100]]}
+
+
+@api("POST", admin=True)
+def ai_test(request):
+    """Test live connection to Ollama / LM Studio / llama.cpp / custom OpenAI-compatible backend."""
+    data = body(request)
+    cfg = ai.config()
+    if data.get("ai_provider") in ai.PROVIDERS:
+        cfg["provider"] = data["ai_provider"]
+    if "ai_url" in data:
+        u = str(data["ai_url"] or "").strip()
+        cfg["url"] = ai.valid_url(u) if u else ai.PROVIDERS[cfg["provider"]][1]
+    if "ai_model" in data:
+        cfg["model"] = str(data["ai_model"] or "").strip()
+    prov, url, online, models = ai.resolve_backend(cfg, timeout=3.0)
+    gguf = ai.discover_gguf_models()
+    if not online:
+        return {"online": False, "provider": prov, "url": url, "models": [], "gguf_models": gguf,
+                "error": "Could not reach a running local AI server (Ollama :11434, LM Studio :1234, llama.cpp :8081)."}
+    reply_text = ""
+    err = None
+    try:
+        reply_text = ai.chat([{"role": "user", "content": "Reply in one short sentence: CLOUD DRIVE AI is connected."}],
+                             cfg={**cfg, "provider": prov, "url": url}, timeout=30)
+    except (OSError, KeyError, ValueError, RuntimeError) as e:
+        err = str(e)[:200]
+    return {"online": True, "provider": prov, "url": url, "models": models, "gguf_models": gguf,
+            "reply": reply_text, "error": err}
 
 
 @api("POST", "DELETE", admin=True)

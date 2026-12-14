@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - 2026-12-14
+- Auto-runner fix: Windows scheduled tasks now trigger on both boot and logon with explicit working directory, SYSTEM fallback, and silent Startup VBS launcher (survives Fast Startup/reboot); macOS LaunchDaemons now set `0644`, `root:wheel`, `WorkingDirectory`, and run `launchctl bootstrap`; `launcher.py` creates log dir and sets `cwd` before starting Waitress.
+- Local AI support backends: Admin Settings now connects to **Ollama** (`:11434`), **LM Studio** (`:1234`), **llama.cpp** (`:8081`), or any OpenAI-compatible URL with auto-detection, local `.gguf` model discovery, **Answer any question** mode, and live **Test AI connection**.
+- Custom animated error pages (`404`, `403`, `500`) using the Uiverse.io retro TV card by Praashoo7 (MIT).
+- Google Drive–inspired light theme redesign with animated icons, `+ New` button, sidebar storage bar, quick filter chips, Uiverse splash screen loader (SelfMadeSystem), and Uiverse input styling (adamgiebl).
+- Single-storage auto-sorter: default category folders (`Images`, `Photos`, `Videos`, `Music`, `Voice`, `Documents`) automatically show matching files from all folders with zero duplicate storage.
+- Added folder ZIP downloads, time-limited user shares, improved image thumbnails, offline SVG QR code in Admin Portal, download limits & expiry text on public links, Gallery view with full-screen slideshow, Music playlists, Duplicate Finder & storage cleanup, and Phone auto-upload (`Photos / Camera Roll`).
+- GitHub release auto-updater with live UI update indicator, `NEW` badge, and 24-hour grace-period enforcement.
+
 ## 1.0.0 - 2026-12-14
 - First release: web app, installer, CLI, backups, updates with rollback, sharing, admin portal, support tickets.
 
