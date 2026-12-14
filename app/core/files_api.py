@@ -18,6 +18,42 @@ TEXT_EXT = {".txt", ".md", ".csv", ".json", ".log", ".xml", ".yml", ".yaml", ".i
             ".html", ".sh", ".sql", ".toml"}
 IMAGE_EXT_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".gif": "image/gif",
                   ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif"}
+VIDEO_EXT = {".mp4", ".webm", ".ogg", ".mov", ".m4v", ".mkv", ".avi", ".3gp"}
+AUDIO_EXT = {".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".opus", ".wma", ".amr"}
+VOICE_EXT = {".amr", ".opus", ".m4a", ".aac", ".wav"}
+DOC_EXT = TEXT_EXT | {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf"}
+SMART_FOLDER_CATEGORIES = {
+    "photos": {"image"},
+    "images": {"image"},
+    "videos": {"video"},
+    "music": {"audio", "voice"},
+    "voice": {"voice"},
+    "documents": {"document"},
+}
+SMART_FOLDER_LABELS = {
+    "image": "Images",
+    "video": "Videos",
+    "voice": "Voice",
+    "audio": "Music",
+    "document": "Documents",
+}
+
+
+def auto_category(name, mime=""):
+    ext = os.path.splitext(name or "")[1].lower()
+    low = (name or "").lower()
+    m = (mime or "").lower()
+    if ext in IMAGE_EXT_MIME or m.startswith("image/"):
+        return "image"
+    if ext in VIDEO_EXT or m.startswith("video/"):
+        return "video"
+    if ext in VOICE_EXT and any(k in low for k in ("voice", "record", "memo", "note", "call", "audio")):
+        return "voice"
+    if ext in AUDIO_EXT or m.startswith("audio/"):
+        return "voice" if ext in (".amr", ".opus") else "audio"
+    if ext in DOC_EXT or m == "application/pdf" or m.startswith("text/"):
+        return "document"
+    return "other"
 
 
 def effective_mime(node):
@@ -84,12 +120,24 @@ def unique_name(owner, parent, name):
     return f"{stem} ({i}){ext}"
 
 
-def serialize(n, user, perms=None):
+def serialize(n, user, perms=None, virtual=False, source_folder=None):
     perms = perms if perms is not None else perms_for(user, n)
-    return {"id": str(n.pk), "name": n.name, "dir": n.is_dir, "size": n.size, "mime": n.mime, "starred": n.starred,
-            "modified": n.modified.isoformat(), "owner": n.owner.username, "perms": sorted(perms),
-            "editable": not n.is_dir and os.path.splitext(n.name)[1].lower() in TEXT_EXT and n.size <= TEXT_LIMIT,
-            "parent": str(n.parent_id) if n.parent_id else None}
+    cat = "folder" if n.is_dir else auto_category(n.name, n.mime)
+    smart = bool(n.is_dir and n.parent_id is None and n.name.lower() in SMART_FOLDER_CATEGORIES)
+    data = {
+        "id": str(n.pk), "name": n.name, "dir": n.is_dir, "size": n.size, "mime": n.mime, "starred": n.starred,
+        "modified": n.modified.isoformat(), "owner": n.owner.username, "perms": sorted(perms),
+        "editable": not n.is_dir and os.path.splitext(n.name)[1].lower() in TEXT_EXT and n.size <= TEXT_LIMIT,
+        "parent": str(n.parent_id) if n.parent_id else None,
+        "category": cat,
+        "category_label": SMART_FOLDER_LABELS.get(cat, ""),
+        "smart": smart,
+    }
+    if virtual:
+        data["virtual"] = True
+    if source_folder:
+        data["source_folder"] = source_folder
+    return data
 
 
 def target_folder(user, parent_id, need):
@@ -108,8 +156,16 @@ def listing(request):
     view = q.get("view", "drive")
     crumbs, folder = [], None
     mine = Node.objects.filter(owner=u, trashed_at=None).select_related("owner", "parent")
+    cat_filter = (q.get("category") or "").strip().lower()
+    smart_cats = None
+    out = None
     if q.get("q"):
         items = mine.filter(name__icontains=q["q"][:100])[:200]
+    elif cat_filter in ("image", "video", "audio", "voice", "document"):
+        wanted = {"audio", "voice"} if cat_filter == "audio" else {cat_filter}
+        items = [n for n in mine.filter(is_dir=False).order_by("-modified")[:500]
+                 if auto_category(n.name, n.mime) in wanted]
+        out = [serialize(n, u, virtual=bool(n.parent_id), source_folder=_folder_path(n) if n.parent_id else None) for n in items]
     elif view == "drive":
         if q.get("parent"):
             folder = get_node(u, q["parent"])
@@ -118,8 +174,21 @@ def listing(request):
             for n in reversed(ancestors(folder)):
                 if "view" in perms_for(u, n):
                     crumbs.append({"id": str(n.pk), "name": n.name})
-            items = Node.objects.filter(parent=folder, trashed_at=None).select_related("owner")
-            items = [n for n in items if "view" in perms_for(u, n)]
+            direct = [n for n in Node.objects.filter(parent=folder, trashed_at=None).select_related("owner")
+                      if "view" in perms_for(u, n)]
+            if folder.owner_id == u.pk and folder.parent_id is None and folder.name.lower() in SMART_FOLDER_CATEGORIES:
+                # Virtual single-storage auto-sort: show files directly inside this folder PLUS matching files from all other folders.
+                smart_cats = SMART_FOLDER_CATEGORIES[folder.name.lower()]
+                seen_ids = {n.pk for n in direct}
+                out = [serialize(n, u) for n in direct]
+                for n in mine.filter(is_dir=False).order_by("-modified")[:500]:
+                    if n.pk in seen_ids:
+                        continue
+                    if auto_category(n.name, n.mime) in smart_cats:
+                        out.append(serialize(n, u, virtual=True, source_folder=_folder_path(n)))
+                items = []
+            else:
+                items = direct
         else:
             items = mine.filter(parent=None)
     elif view == "recent":
@@ -143,8 +212,10 @@ def listing(request):
         items = audio
     else:
         raise ApiError("Unknown view.")
-    out = [serialize(n, u) for n in items]
+    if out is None:
+        out = [serialize(n, u) for n in items]
     return {"items": out, "crumbs": crumbs, "folder": serialize(folder, u) if folder else None,
+            "smart_view": bool(smart_cats),
             "used": usage(u), "quota": u.quota_bytes}
 
 

@@ -27,7 +27,7 @@ const ICONS = {
 };
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "i"); svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", "i ic-" + name); svg.setAttribute("aria-hidden", "true");
   const p = document.createElementNS(svg.namespaceURI, "path");
   p.setAttribute("d", ICONS[name] || ICONS.file); svg.append(p);
   return svg;
@@ -125,8 +125,8 @@ function ask(title, label, value = "", type = "text") {
 }
 
 /* ---------- state ---------- */
-const S = { boot: null, user: null, view: "home", folder: null, q: "", items: [], selected: new Set(), layout: "grid", sort: "name" };
-try { S.layout = localStorage.layout || "grid"; document.documentElement.dataset.theme = localStorage.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"); } catch { /* storage unavailable */ }
+const S = { boot: null, user: null, view: "home", folder: null, q: "", cat: "", items: [], selected: new Set(), layout: "grid", sort: "name", smartView: false };
+try { S.layout = localStorage.layout || "grid"; document.documentElement.dataset.theme = localStorage.theme || "light"; } catch { document.documentElement.dataset.theme = "light"; }
 function toggleTheme() {
   const t = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = t;
@@ -211,17 +211,47 @@ function reaccept() {
 /* ---------- shell ---------- */
 const NAV = [["home", "Home", "home"], ["drive", "My Drive", "drive"], ["gallery", "Gallery", "image"], ["music", "Music", "music"], ["shared", "Shared with me", "users"], ["by-me", "Shared by me", "share"], ["recent", "Recent", "clock"], ["starred", "Starred", "star"], ["trash", "Trash", "trash"],
   ["storage", "Storage", "pie"], ["profile", "Profile", "user"], ["security", "Security", "shield"], ["help", "Help & Support", "help"], ["admin", "Admin Portal", "gear"]];
+function openNewMenu(anchor) {
+  document.querySelector(".menu")?.remove();
+  const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: () => { uploadFiles(picker.files); picker.value = ""; } });
+  const m = h("div", { class: "menu glass" },
+    btn("New folder", "plus", () => { m.remove(); newFolder(); }),
+    btn("File upload", "up", () => { m.remove(); document.body.append(picker); picker.click(); }),
+    btn("Photo / video backup", "image", () => { m.remove(); location.hash = "#gallery"; }));
+  document.body.append(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - m.offsetWidth - 8)) + "px";
+  m.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - m.offsetHeight - 8)) + "px";
+  setTimeout(() => document.addEventListener("click", () => m.remove(), { once: true }));
+}
+function sideStorageHtml() {
+  const box = h("div", { class: "side-storage" });
+  updateSideStorage(box);
+  return box;
+}
+function updateSideStorage(el) {
+  const box = el || $(".side-storage");
+  if (!box || !S.user) return;
+  box.replaceChildren(
+    h("div", { class: "row" }, h("span", { class: "muted" }, "Storage"), h("span", { class: "muted" }, `${fmt(S.user.used)} / ${fmt(S.user.quota)}`)),
+    meter(S.user.used, S.user.quota),
+    h("a", { href: "#storage" }, "Manage storage"));
+}
 function shell() {
   const hasUpdate = Boolean(S.boot.update?.available);
-  const side = h("nav", { class: "side glass", "aria-label": "Main" }, h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 36, height: 36 }), S.boot.server_name),
-    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k }, icon(ic), label, k === "admin" && hasUpdate && h("span", { class: "nav-badge", title: `Update v${S.boot.update.latest} available` }, "NEW"))));
-  const search = h("input", { class: "search", type: "search", placeholder: "Search your files", "aria-label": "Search your files" });
+  const newBtn = h("button", { type: "button", class: "new-btn", onclick: (e) => { e.stopPropagation(); openNewMenu(e.currentTarget); } }, icon("plus"), "New");
+  const side = h("nav", { class: "side", "aria-label": "Main" },
+    h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 32, height: 32 }), S.boot.server_name),
+    newBtn,
+    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k }, icon(ic), label, k === "admin" && hasUpdate && h("span", { class: "nav-badge", title: `Update v${S.boot.update.latest} available` }, "NEW"))),
+    sideStorageHtml());
+  const search = h("input", { class: "search", type: "search", placeholder: "Search in Drive", "aria-label": "Search in Drive" });
   let timer;
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { S.q = search.value.trim(); if (S.q && !FILE_VIEWS.includes(S.view)) location.hash = "#drive"; else route(true); }, 250); });
-  const top = h("header", { class: "top glass" }, h("button", { class: "icon only-small", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, icon("menu")), search,
+  const top = h("header", { class: "top" }, h("button", { class: "icon only-small", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, icon("menu")), search,
     ibtn("Notifications", "bell", () => modal("Notifications", h("ul", { class: "plain" }, notes.length ? notes.map((n) => h("li", {}, h("span", { class: "muted" }, n.at.toLocaleTimeString() + "  "), n.text)) : h("li", { class: "muted" }, "Nothing yet.")))),
     ibtn("Switch theme", "moon", toggleTheme), ibtn("Sign out", "out", () => run(async () => { await api("/api/auth/logout", { method: "POST", json: {} }); location.hash = ""; await boot(); })));
-  $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel glass" }))));
+  $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel" }))));
 }
 const FILE_VIEWS = ["drive", "shared", "by-me", "recent", "starred", "trash"];
 function route(keepSearch) {
@@ -229,7 +259,7 @@ function route(keepSearch) {
   const [view, arg] = location.hash.slice(1).split("/");
   S.view = NAV.some((n) => n[0] === view) ? view : "home";
   S.folder = S.view === "drive" ? arg || null : null;
-  if (keepSearch !== true) { S.q = ""; const s = $(".search"); if (s) s.value = ""; }
+  if (keepSearch !== true) { S.q = ""; S.cat = ""; const s = $(".search"); if (s) s.value = ""; }
   S.selected.clear();
   for (const a of document.querySelectorAll(".side a")) a.classList.toggle("on", a.dataset.view === S.view);
   $(".side").classList.remove("open");
@@ -252,11 +282,13 @@ async function filesPage() {
   const view = S.view, params = new URLSearchParams({ view });
   if (S.folder) params.set("parent", S.folder);
   if (S.q) params.set("q", S.q);
+  if (S.view === "drive" && S.cat && !S.folder && !S.q) params.set("category", S.cat);
   let r;
   try { r = await api("/api/files?" + params); } catch (e) { return show(empty("x", e.message), btn("Go to My Drive", "drive", () => (location.hash = "#drive"))); }
   if (view !== S.view) return;
-  Object.assign(S, { items: r.items, current: r.folder, crumbs: r.crumbs });
+  Object.assign(S, { items: r.items, current: r.folder, crumbs: r.crumbs, smartView: Boolean(r.smart_view) });
   S.user.used = r.used; S.user.quota = r.quota;
+  updateSideStorage();
   drawFiles();
 }
 function drawFiles() {
@@ -268,6 +300,10 @@ function drawFiles() {
   const sortSel = h("select", { "aria-label": "Sort by", style: "width:auto", onchange: (e) => { S.sort = e.target.value; drawFiles(); } }, ["name", "newest", "largest"].map((o) => h("option", { value: o }, "Sort: " + o)));
   sortSel.value = S.sort;
   const chosen = items.filter((i) => S.selected.has(i.id));
+  const chips = S.view === "drive" && !S.folder && !S.q && h("div", { class: "chips" },
+    [["", "All"], ["image", "Images"], ["video", "Videos"], ["document", "Documents"], ["audio", "Music"]].map(([k, lbl]) =>
+      h("button", { type: "button", class: "chip" + (S.cat === k ? " on" : ""), onclick: () => { S.cat = k; filesPage(); } }, lbl)));
+  const smartNote = S.smartView && h("p", { class: "muted" }, "Auto-sorted view: showing files directly in this folder and matching files from all your other folders using the same single storage (no copies).");
   show(
     h("div", { class: "row" },
       h("div", { class: "crumbs" }, h("a", { href: "#" + S.view }, S.q ? `Results for "${S.q}"` : title), (S.crumbs || []).map((c) => [" / ", h("a", { href: "#drive/" + c.id }, c.name)])),
@@ -277,10 +313,11 @@ function drawFiles() {
         canAdd && (!S.current || can(S.current, "mkdir")) && btn("New folder", "plus", newFolder),
         S.view === "trash" && items.length > 0 && btn("Empty trash", "trash", () => act("purge", items), "danger"),
         sortSel, ibtn(S.layout === "grid" ? "List view" : "Grid view", S.layout === "grid" ? "list" : "grid", () => { S.layout = S.layout === "grid" ? "list" : "grid"; try { localStorage.layout = S.layout; } catch { /* ignore */ } drawFiles(); }), input)),
+    chips, smartNote,
     chosen.length > 0 && h("div", { class: "row stat" }, h("b", { style: "font-size:1rem;display:inline" }, `${chosen.length} selected`), h("div", { class: "row" },
       actionsFor(chosen).map(([label, ic, fn]) => btn(label, ic, fn)), btn("Clear", "x", () => { S.selected.clear(); drawFiles(); }))),
     items.length ? h("div", { class: "items " + (S.layout === "list" ? "list" : "") }, items.map(card))
-      : empty(S.view === "trash" ? "trash" : "drive", S.q ? "No files match your search." : canAdd ? "This folder is empty. Drop files here or use Upload." : "Nothing here yet."),
+      : empty(S.view === "trash" ? "trash" : "drive", S.q ? "No files match your search." : canAdd ? "This folder is empty. Drop files here or use + New." : "Nothing here yet."),
   );
 }
 const isImage = (i) => !i.dir && (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(i.mime) || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(i.name));
@@ -295,8 +332,14 @@ function card(item) {
     thumb.append(icon(typeIcon(item)));
   }
   const more = h("button", { class: "icon more", "aria-label": "Actions for " + item.name, onclick: (e) => { e.stopPropagation(); menu(item, e.currentTarget); } }, icon("more"));
-  return h("article", { class: "item" + (S.selected.has(item.id) ? " sel" : ""), tabindex: 0, onclick: () => open(item), oncontextmenu: (e) => { e.preventDefault(); menu(item, more); }, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(item); } },
-    pick, thumb, h("div", { style: "min-width:0;padding-right:26px" }, h("div", { class: "name", title: item.name }, item.name), h("div", { class: "muted" }, (item.dir ? "Folder" : fmt(item.size)) + (can(item, "owner") ? "" : ", " + item.owner) + (item.starred ? ", starred" : ""))), more);
+  const catCls = item.category ? ` cat-${item.category}` : "";
+  const smartCls = item.smart ? " smart" : "";
+  const sub = (item.dir ? "Folder" : fmt(item.size))
+    + (item.virtual && item.source_folder ? ` · in ${item.source_folder}` : "")
+    + (can(item, "owner") ? "" : ", " + item.owner)
+    + (item.starred ? ", starred" : "");
+  return h("article", { class: "item" + catCls + smartCls + (S.selected.has(item.id) ? " sel" : ""), tabindex: 0, onclick: () => open(item), oncontextmenu: (e) => { e.preventDefault(); menu(item, more); }, onkeydown: (e) => { if (e.key === "Enter" && e.target === e.currentTarget) open(item); } },
+    pick, thumb, h("div", { style: "min-width:0;padding-right:26px" }, h("div", { class: "name", title: item.name }, item.name, item.smart && h("span", { class: "smart-pill" }, "Auto")), h("div", { class: "muted" }, sub)), more);
 }
 function actionsFor(items) {
   const all = (p) => items.every((i) => can(i, p));
@@ -450,6 +493,12 @@ function uploadFiles(files, targetParent) {
       if (cancelled) return;
       if (!file.size) await api(`/api/uploads/${id}/finish`, { method: "POST", json: {} });
       bar.style.width = "100%"; status.textContent = "Complete"; row.classList.add("done");
+      const ext = file.name.split(".").pop().toLowerCase();
+      const catHint = file.type.startsWith("image/") || /^(png|jpe?g|gif|webp|avif|bmp)$/.test(ext) ? "Images"
+        : file.type.startsWith("video/") || /^(mp4|webm|ogg|mov|m4v|mkv|avi)$/.test(ext) ? "Videos"
+        : file.type.startsWith("audio/") || /^(mp3|flac|wav|aac|m4a|opus)$/.test(ext) ? "Music"
+        : /^(pdf|doc|docx|xls|xlsx|ppt|pptx|txt|md|csv)$/.test(ext) ? "Documents" : "";
+      if (catHint) status.textContent = `Complete · auto-sorted to ${catHint}`;
       if (S.view === "drive") await filesPage();
     }).catch((e) => { status.textContent = e.message; status.className = "error"; row.classList.add("fail"); toast(`${file.name}: ${e.message}`, true); });
   }

@@ -527,3 +527,23 @@ class NewFeaturesTests(Base):
         })
         self.assertEqual(second["missing"], [1])
         self.assertEqual(second["skipped"], 1)
+
+    def test_auto_sorter_single_storage_virtual_folders(self):
+        root = self.alice.get("/api/files?view=drive").json()["items"]
+        images_folder = next(i for i in root if i["dir"] and i["name"] == "Images")
+        self.assertTrue(images_folder["smart"])
+        trip = self.folder(self.alice, "Trip")
+        img = self.upload(self.alice, "beach.jpg", b"img-bytes-1234", parent=trip["id"])
+        # File appears inside its uploaded folder 'Trip'
+        trip_items = self.alice.get(f"/api/files?view=drive&parent={trip['id']}").json()["items"]
+        self.assertEqual([i["name"] for i in trip_items], ["beach.jpg"])
+        # Same single file automatically appears in 'Images' as a virtual entry (no duplicate storage)
+        img_res = self.alice.get(f"/api/files?view=drive&parent={images_folder['id']}").json()
+        self.assertTrue(img_res["smart_view"])
+        match = next(i for i in img_res["items"] if i["id"] == img["id"])
+        self.assertTrue(match["virtual"])
+        self.assertEqual(match["source_folder"], "Trip")
+        self.assertEqual(img_res["used"], len(b"img-bytes-1234"))
+        # Category filter chip also returns the same file
+        filtered = self.alice.get("/api/files?view=drive&category=image").json()["items"]
+        self.assertEqual([i["id"] for i in filtered], [img["id"]])
