@@ -239,21 +239,42 @@ function updateSideStorage(el) {
 }
 function shell() {
   const hasUpdate = Boolean(S.boot.update?.available);
+  let sideHidden = false;
+  try { sideHidden = localStorage.sideHidden === "1"; } catch { /* ignore */ }
+  const isMobile = () => window.matchMedia("(max-width: 860px)").matches;
   const newBtn = h("button", { type: "button", class: "new-btn", onclick: (e) => { e.stopPropagation(); openNewMenu(e.currentTarget); } }, icon("plus"), "New");
+  const backdrop = h("div", { class: "side-backdrop", onclick: () => closeDrawer() });
+  const closeDrawer = () => { side.classList.remove("open"); backdrop.classList.remove("open"); };
+  const closeBtn = h("button", { type: "button", class: "icon only-small", "aria-label": "Hide menu", onclick: closeDrawer }, icon("x"));
   const side = h("nav", { class: "side", "aria-label": "Main" },
-    h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 32, height: 32 }), S.boot.server_name),
+    h("div", { class: "row side-head" },
+      h("div", { class: "brand" }, h("img", { src: "/logo.svg", alt: "", width: 32, height: 32 }), S.boot.server_name),
+      closeBtn),
     newBtn,
-    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k }, icon(ic), label, k === "admin" && hasUpdate && h("span", { class: "nav-badge", title: `Update v${S.boot.update.latest} available` }, "NEW"))),
+    NAV.filter(([k]) => k !== "admin" || S.user.admin).map(([k, label, ic]) => h("a", { href: "#" + k, "data-view": k, onclick: closeDrawer }, icon(ic), label, k === "admin" && hasUpdate && h("span", { class: "nav-badge", title: `Update v${S.boot.update.latest} available` }, "NEW"))),
     sideStorageHtml());
+  const rootShell = h("div", { class: "shell" + (sideHidden ? " side-hidden" : "") });
+  const toggleSidebar = () => {
+    if (isMobile()) {
+      const open = side.classList.toggle("open");
+      backdrop.classList.toggle("open", open);
+      return;
+    }
+    const hidden = rootShell.classList.toggle("side-hidden");
+    try { localStorage.sideHidden = hidden ? "1" : "0"; } catch { /* ignore */ }
+  };
   const search = h("input", { class: "search", type: "search", placeholder: "Search in Drive", "aria-label": "Search in Drive" });
   let timer;
   search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => { S.q = search.value.trim(); if (S.q && !FILE_VIEWS.includes(S.view)) location.hash = "#drive"; else route(true); }, 250); });
-  const top = h("header", { class: "top" }, h("button", { class: "icon only-small", "aria-label": "Menu", onclick: () => side.classList.toggle("open") }, icon("menu")), search,
+  const top = h("header", { class: "top" },
+    h("button", { type: "button", class: "icon side-toggle", title: "Show / hide sidebar", "aria-label": "Show or hide sidebar", onclick: toggleSidebar }, icon("menu")),
+    search,
     h("div", { class: "top-actions" },
       ibtn("Notifications", "bell", () => modal("Notifications", h("ul", { class: "plain" }, notes.length ? notes.map((n) => h("li", {}, h("span", { class: "muted" }, n.at.toLocaleTimeString() + "  "), n.text)) : h("li", { class: "muted" }, "Nothing yet.")))),
       ibtn("Switch theme", "moon", toggleTheme),
       ibtn("Sign out", "out", () => run(async () => { await api("/api/auth/logout", { method: "POST", json: {} }); location.hash = ""; await boot(); }))));
-  $("#root").replaceChildren(h("div", { class: "shell" }, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel" }))));
+  rootShell.append(backdrop, side, h("main", { class: "page" }, top, updateBanner(S.boot.update), h("section", { id: "view", class: "panel" })));
+  $("#root").replaceChildren(rootShell);
 }
 const FILE_VIEWS = ["drive", "shared", "by-me", "recent", "starred", "trash"];
 function route(keepSearch) {
@@ -264,7 +285,8 @@ function route(keepSearch) {
   if (keepSearch !== true) { S.q = ""; S.cat = ""; const s = $(".search"); if (s) s.value = ""; }
   S.selected.clear();
   for (const a of document.querySelectorAll(".side a")) a.classList.toggle("on", a.dataset.view === S.view);
-  $(".side").classList.remove("open");
+  $(".side")?.classList.remove("open");
+  $(".side-backdrop")?.classList.remove("open");
   document.querySelector(".menu")?.remove();
   const pages = { home: homePage, gallery: galleryPage, music: musicPage, storage: storagePage, profile: profilePage, security: securityPage, help: helpPage, admin: adminPage };
   run(pages[S.view] || filesPage);
