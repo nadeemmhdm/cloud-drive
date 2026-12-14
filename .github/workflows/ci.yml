@@ -7,6 +7,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.10", "3.13"]
+        exclude:
+          # Avoid macOS arm64 runner capacity timeouts by testing one Python version on macOS.
+          - os: macos-latest
+            python: "3.10"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
