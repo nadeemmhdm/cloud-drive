@@ -241,6 +241,14 @@ def svc(p, action):
             return
         if action in ("stop", "restart"):
             sh("schtasks", "/End", "/TN", SERVICE, check=False, quiet=True)
+            # Also terminate any orphaned child serve.py / launcher.py holding the port
+            app_marker = str(p["app"]).replace("'", "''")
+            kill_ps = (
+                "Get-CimInstance Win32_Process | "
+                f"Where-Object {{ $_.CommandLine -like '*{app_marker}*' -and $_.CommandLine -match 'launcher\\.py|serve\\.py' }} | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            )
+            sh("powershell", "-NoProfile", "-Command", kill_ps, check=False, quiet=True)
             time.sleep(2)
         if action in ("start", "restart"):
             sh("schtasks", "/Run", "/TN", SERVICE, quiet=True)
