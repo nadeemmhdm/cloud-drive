@@ -313,7 +313,7 @@ class NetworkTests(Base):
         self.assertEqual(Client(REMOTE_ADDR="192.168.1.20").get("/health", headers={"host": "192.168.1.10:8080"}).status_code, 200)
 
     def test_pages_served(self):
-        for path in ("/", "/app.js", "/app.css", "/logo.svg"):
+        for path in ("/", "/app.js", "/link.js", "/app.css", "/logo.svg"):
             self.assertEqual(Client().get(path).status_code, 200)
         self.assertEqual(Client().get("/link.html").status_code, 404)
 

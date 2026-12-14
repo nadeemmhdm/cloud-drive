@@ -1,23 +1,73 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shared with you - CLOUD DRIVE</title><link rel="icon" href="/logo.svg"><link rel="stylesheet" href="/app.css"></head>
-<body><main class="center"><section class="glass card">
-<img src="/logo.svg" alt="CLOUD DRIVE" width="56" height="56">
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ node.name|default:"Shared with you" }} - CLOUD DRIVE</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="center link-center">
+<section class="card wide link-card">
+  <div class="row">
+    <div class="brand"><img src="/logo.svg" alt="CLOUD DRIVE" width="36" height="36"> CLOUD DRIVE</div>
+    {% if not locked %}
+    <div class="row">
+      <button type="button" class="btn mini" id="linkLayoutBtn" aria-label="Toggle grid or list view">List view</button>
+      {% if node.is_dir and download %}<a class="btn mini primary" href="/s/{{ token }}/{{ node.pk }}?get=1">Download ZIP</a>{% endif %}
+    </div>
+    {% endif %}
+  </div>
 {% if locked %}
-<h1>Password required</h1>
-<form method="post">{% csrf_token %}<label>Password<input type="password" name="password" required autofocus></label>
-{% if error %}<p class="error">{{ error }}</p>{% endif %}<button class="btn primary">Open</button></form>
+  <h1>Password required</h1>
+  <form method="post">{% csrf_token %}<label>Password<input type="password" name="password" required autofocus></label>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}<button class="btn primary">Open</button></form>
 {% else %}
-<h1>{{ node.name }}</h1>
-{% if expires_in or remaining_downloads is not None %}
-<p class="muted">{% if expires_in %}{{ expires_in }}{% endif %}{% if expires_in and remaining_downloads is not None %} &middot; {% endif %}{% if remaining_downloads is not None %}{{ remaining_downloads }} download{{ remaining_downloads|pluralize }} left{% endif %}</p>
+  <div class="stack" style="gap:4px">
+    <h1>{{ node.name }}</h1>
+    {% if expires_in or remaining_downloads is not None %}
+    <p class="muted">{% if expires_in %}{{ expires_in }}{% endif %}{% if expires_in and remaining_downloads is not None %} &middot; {% endif %}{% if remaining_downloads is not None %}{{ remaining_downloads }} download{{ remaining_downloads|pluralize }} left{% endif %}</p>
+    {% endif %}
+  </div>
+  <div class="items link-items" id="linkItems" data-download="{% if download %}1{% else %}0{% endif %}">
+    {% for i in items %}
+    <article class="item link-item {% if i.is_dir %}cat-folder{% elif i.is_image %}cat-image{% elif i.is_video %}cat-video{% elif i.is_audio %}cat-audio{% elif i.is_pdf %}cat-document{% endif %}"
+      tabindex="0"
+      data-id="{{ i.pk }}"
+      data-name="{{ i.name }}"
+      data-dir="{% if i.is_dir %}1{% else %}0{% endif %}"
+      data-mime="{{ i.mime }}"
+      data-size="{{ i.size }}"
+      data-preview="{% if i.previewable %}1{% else %}0{% endif %}"
+      data-url="/s/{{ token }}/{{ i.pk }}">
+      <div class="thumb">
+        {% if i.is_image %}
+          <img src="/s/{{ token }}/{{ i.pk }}?view=1&thumb=1" loading="lazy" decoding="async" alt="">
+        {% elif i.is_dir %}
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h6l2 2h8v11H4z"/></svg>
+        {% elif i.is_video %}
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h13v12H3zM16 10l5-3v10l-5-3"/></svg>
+        {% elif i.is_audio %}
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l11-2v13M9 18a3 3 0 11-3-3 3 3 0 013 3zM20 16a3 3 0 11-3-3 3 3 0 013 3z"/></svg>
+        {% else %}
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l5 5v13H6zM14 3v5h5"/></svg>
+        {% endif %}
+      </div>
+      <div style="min-width:0;padding-right:28px">
+        <div class="name" title="{{ i.name }}">{{ i.name }}</div>
+        <div class="muted">{% if i.is_dir %}Folder{% else %}{{ i.size|filesizeformat }}{% endif %}</div>
+      </div>
+      <button type="button" class="icon more link-more" aria-label="More actions for {{ i.name }}">
+        <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6h.01M12 12h.01M12 18h.01"/></svg>
+      </button>
+    </article>
+    {% empty %}
+    <p class="muted">This folder is empty.</p>
+    {% endfor %}
+  </div>
 {% endif %}
-{% if node.is_dir and download %}
-<div class="row"><a class="btn primary" href="/s/{{ token }}/{{ node.pk }}?get=1">Download folder as ZIP</a></div>
-{% endif %}
-<ul class="plain">{% for i in items %}<li class="row"><span>{{ i.name }}</span><span>
-{% if i.is_dir %}<a class="btn" href="/s/{{ token }}/{{ i.pk }}">Open</a>{% else %}
-<a class="btn" href="/s/{{ token }}/{{ i.pk }}?view=1">View</a>{% if download %} <a class="btn primary" href="/s/{{ token }}/{{ i.pk }}?get=1">Download</a>{% endif %}{% endif %}
-</span></li>{% empty %}<li>This folder is empty.</li>{% endfor %}</ul>
-{% endif %}
-</section></main></body></html>
+</section>
+</main>
+{% if not locked %}<script src="/link.js"></script>{% endif %}
+</body>
+</html>

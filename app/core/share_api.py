@@ -160,14 +160,29 @@ def public_link(request, token, node_id=None):
         return zip_folder_response(node)
     if not node.is_dir and (node_id or "get" in request.GET or "view" in request.GET):
         inline = "view" in request.GET
+        thumb = request.GET.get("thumb") == "1"
         # A link without downloads may only show files the browser can preview;
         # ?view on any other type would otherwise be served as a download.
         if not link.allow_download and not (inline and previewable(node)):
             raise Http404
-        if not _consume_link_hit(link):
-            raise Http404
-        return serve_file(request, node, inline)
-    items = node.children.filter(trashed_at=None).order_by("-is_dir", "name") if node.is_dir else [node]
+        if not (inline and thumb):
+            if not _consume_link_hit(link):
+                raise Http404
+        return serve_file(request, node, inline, thumb=thumb)
+    from .files_api import effective_mime
+    raw_items = list(node.children.filter(trashed_at=None).order_by("-is_dir", "name")) if node.is_dir else [node]
+    items = []
+    for it in raw_items:
+        mime = "folder" if it.is_dir else effective_mime(it)
+        items.append({
+            "pk": it.pk, "name": it.name, "is_dir": it.is_dir, "size": it.size,
+            "mime": mime,
+            "is_image": not it.is_dir and mime.startswith("image/"),
+            "is_video": not it.is_dir and mime.startswith("video/"),
+            "is_audio": not it.is_dir and mime.startswith("audio/"),
+            "is_pdf": mime == "application/pdf",
+            "previewable": not it.is_dir and previewable(it),
+        })
     remaining = max(0, link.max_downloads - link.hits) if link.max_downloads is not None else None
     return render(request, "link.html", {
         "node": node, "items": items, "token": token, "download": link.allow_download,

@@ -7,6 +7,7 @@ from core.maintenance import version
 
 WEB = Path(__file__).resolve().parents[1] / "web"
 ASSETS = {"": ("index.html", "text/html; charset=utf-8"), "app.js": ("app.js", "text/javascript"),
+          "link.js": ("link.js", "text/javascript"),
           "app.css": ("app.css", "text/css"), "logo.svg": ("logo.svg", "image/svg+xml"),
           "manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json")}
 
